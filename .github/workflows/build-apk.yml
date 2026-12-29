@@ -69,30 +69,54 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Install Android SDK 35, NDK 27, and CMake
+      - name: Cache Android NDK 27 and CMake 3.22.1
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/27.0.12077973
+            /usr/local/lib/android/sdk/cmake/3.22.1
+          key: android-ndk-27.0.12077973-cmake-3.22.1-v1
+
+      - name: Ensure Android SDK 35, NDK 27, and CMake are installed
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+          PACKAGES=()
+          [ -d "$SDK_ROOT/platforms/android-35" ] || PACKAGES+=("platforms;android-35")
+          [ -d "$SDK_ROOT/build-tools/35.0.0" ] || PACKAGES+=("build-tools;35.0.0")
+          [ -d "$SDK_ROOT/ndk/27.0.12077973" ] || PACKAGES+=("ndk;27.0.12077973")
+          [ -d "$SDK_ROOT/cmake/3.22.1" ] || PACKAGES+=("cmake;3.22.1")
+
+          if [ ${#PACKAGES[@]} -eq 0 ]; then
+            echo "All required Android SDK/NDK/CMake packages are already present (cached or preinstalled)."
+            exit 0
+          fi
 
           SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort -V | tail -n 1)
           if [ -z "$SDKMANAGER" ]; then
             echo "::error::sdkmanager not found under $SDK_ROOT/cmdline-tools"
             exit 1
           fi
-          echo "Using sdkmanager: $SDKMANAGER"
-
+          echo "Installing missing packages: ${PACKAGES[*]}"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;27.0.12077973" \
-            "cmake;3.22.1"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${PACKAGES[@]}"
 
-          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+      - name: Cache llama.cpp source and native C++ build (.cxx)
+        if: steps.track.outputs.enable_llama == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/src/main/cpp/llama.cpp
+            app/.cxx
+          key: llama-native-${{ steps.track.outputs.llama_tag }}-${{ hashFiles('app/src/main/cpp/CMakeLists.txt', 'app/src/main/cpp/llama_jni.cpp') }}
+          restore-keys: |
+            llama-native-${{ steps.track.outputs.llama_tag }}-
 
-      - name: Clone pinned llama.cpp source for native JNI engine
+      - name: Clone pinned llama.cpp source (if not cached)
         if: steps.track.outputs.enable_llama == 'true'
         run: |
           LLAMA_DIR="app/src/main/cpp/llama.cpp"
@@ -100,12 +124,15 @@ jobs:
             rm -rf "$LLAMA_DIR"
             git clone --depth 1 --branch "${{ steps.track.outputs.llama_tag }}" \
               https://github.com/ggml-org/llama.cpp.git "$LLAMA_DIR"
+          else
+            echo "Using cached llama.cpp source (${{ steps.track.outputs.llama_tag }})."
           fi
 
-      - name: Set up Gradle 8.9
+      - name: Set up Gradle 8.9 (auto-caches Gradle & Maven dependencies)
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+          cache-read-only: false
 
       - name: Assemble APK
         run: |
@@ -119,6 +146,7 @@ jobs:
           gradle "$TASK" \
             -PversionName="${{ steps.track.outputs.version_name }}" \
             -PversionCode="${{ steps.track.outputs.version_code }}" \
+            --build-cache \
             --no-daemon \
             --stacktrace
 
