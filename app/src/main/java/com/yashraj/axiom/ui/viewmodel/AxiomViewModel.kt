@@ -7,14 +7,18 @@ import android.webkit.WebResourceResponse
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.yashraj.axiom.ai.GeminiApiClient
 import com.yashraj.axiom.ai.LlamaEngine
+import com.yashraj.axiom.data.AiResponseMode
 import com.yashraj.axiom.data.AppSettings
 import com.yashraj.axiom.data.AppThemeMode
 import com.yashraj.axiom.data.ChapterItem
 import com.yashraj.axiom.data.ChatMessage
+import com.yashraj.axiom.data.CircledSelection
 import com.yashraj.axiom.data.ModelFileEntry
 import com.yashraj.axiom.data.PreferencesRepository
 import com.yashraj.axiom.data.RagEngine
+import com.yashraj.axiom.data.RagHit
 import com.yashraj.axiom.data.RagSource
 import com.yashraj.axiom.data.StartMode
 import com.yashraj.axiom.data.StoragePathResolver
@@ -43,6 +47,7 @@ data class AxiomUiState(
     val selectedSubject: String = "All",
     val searchQuery: String = "",
     val hasAllFilesAccess: Boolean = false,
+    val isOnline: Boolean = false,
     val discoveredModels: List<ModelFileEntry> = emptyList(),
     val isModelLoading: Boolean = false,
     val loadedModelName: String? = null,
@@ -52,11 +57,22 @@ data class AxiomUiState(
     val isIndexingRag: Boolean = false,
     val activeSession: ActiveSession? = null,
     val currentPageContext: String = "",
+    val circledSelection: CircledSelection? = null,
     val chatMessages: List<ChatMessage> = emptyList(),
     val isGenerating: Boolean = false,
     val usePageContextInAi: Boolean = true,
     val snackbarMessage: String? = null
-)
+) {
+    val isApiActive: Boolean
+        get() = settings.preferApiWhenOnline && isOnline && settings.geminiApiKey.isNotBlank()
+
+    val activeEngineLabel: String
+        get() = when {
+            isApiActive -> "API · ${settings.apiModelId} (Online)"
+            loadedModelName != null -> "On-Device · $loadedModelName"
+            else -> "No API key or GGUF model active"
+        }
+}
 
 class AxiomViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -64,16 +80,19 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
     private val zipManager = ZipContentManager(application)
     private val ragEngine = RagEngine(application)
     private val llamaEngine = LlamaEngine()
+    private val geminiApi = GeminiApiClient(application)
 
     private val _uiState = MutableStateFlow(
         AxiomUiState(
             hasAllFilesAccess = StoragePathResolver.hasAllFilesAccess(),
+            isOnline = geminiApi.isOnline(),
             isNativeLlamaAvailable = llamaEngine.isNativeEngineAvailable
         )
     )
     val uiState: StateFlow<AxiomUiState> = _uiState.asStateFlow()
 
     private var generationJob: Job? = null
+    private var backgroundThoroughJob: Job? = null
     private var lastIndexedRagKey: String = ""
 
     init {
@@ -94,11 +113,11 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
                         settings = settings,
                         chapters = chapters,
                         discoveredModels = models,
-                        hasAllFilesAccess = StoragePathResolver.hasAllFilesAccess()
+                        hasAllFilesAccess = StoragePathResolver.hasAllFilesAccess(),
+                        isOnline = geminiApi.isOnline()
                     )
                 }
 
-                // Auto-index RAG sources when changed
                 val ragKey = settings.ragSources.joinToString("|") { it.uriString }
                 if (ragKey != lastIndexedRagKey) {
                     lastIndexedRagKey = ragKey
@@ -108,9 +127,10 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshStoragePermission() {
+    fun refreshRuntimeStatus() {
         val granted = StoragePathResolver.hasAllFilesAccess()
-        _uiState.update { it.copy(hasAllFilesAccess = granted) }
+        val online = geminiApi.isOnline()
+        _uiState.update { it.copy(hasAllFilesAccess = granted, isOnline = online) }
         val folderPath = _uiState.value.settings.modelFolderPath
         if (granted && folderPath != null) {
             rescanModelFolder()
@@ -133,22 +153,38 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
         val url = zipManager.buildChapterUrl(chapter, mode)
         viewModelScope.launch {
             prefs.recordChapterMode(chapter.id, mode)
+            // Automatically load chapter-bundled rag/ and questions/metadata.json into RAG
+            val chapterDocs = withContext(Dispatchers.IO) {
+                zipManager.extractChapterRagDocuments(chapter, _uiState.value.settings.zipSources)
+            }
+            val totalChunks = ragEngine.setChapterRagDocuments(chapterDocs)
+            _uiState.update { it.copy(ragChunkCount = totalChunks) }
         }
         _uiState.update {
             it.copy(
                 activeSession = ActiveSession(chapter = chapter, mode = mode, url = url),
-                currentPageContext = ""
+                currentPageContext = "",
+                circledSelection = null,
+                isOnline = geminiApi.isOnline()
             )
         }
     }
 
     fun closeChapter() {
         stopGeneration()
-        _uiState.update { it.copy(activeSession = null) }
+        viewModelScope.launch {
+            val count = ragEngine.setChapterRagDocuments(emptyList())
+            _uiState.update { it.copy(ragChunkCount = count) }
+        }
+        _uiState.update { it.copy(activeSession = null, circledSelection = null) }
     }
 
     fun updateCurrentPageContext(text: String) {
         _uiState.update { it.copy(currentPageContext = text.take(2200)) }
+    }
+
+    fun setCircledSelection(selection: CircledSelection?) {
+        _uiState.update { it.copy(circledSelection = selection) }
     }
 
     fun toggleUsePageContext(enabled: Boolean) {
@@ -159,7 +195,7 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
         return zipManager.interceptRequest(uri, _uiState.value.settings.zipSources)
     }
 
-    // ---- Settings: Theme & Starters ----
+    // ---- Settings ----
 
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch { prefs.updateThemeMode(mode) }
@@ -167,6 +203,21 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setShowStarterChapters(show: Boolean) {
         viewModelScope.launch { prefs.updateShowStarterChapters(show) }
+    }
+
+    fun updateApiConfig(
+        apiKey: String? = null,
+        modelId: String? = null,
+        preferApiWhenOnline: Boolean? = null
+    ) {
+        viewModelScope.launch {
+            prefs.updateApiConfig(apiKey, modelId, preferApiWhenOnline)
+            _uiState.update { it.copy(isOnline = geminiApi.isOnline()) }
+        }
+    }
+
+    fun setAiResponseMode(mode: AiResponseMode) {
+        viewModelScope.launch { prefs.updateAiResponseMode(mode) }
     }
 
     fun updateInferenceParams(
@@ -181,14 +232,10 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---- Settings: Study ZIPs ----
-
     fun addZipSource(uri: Uri) {
         val app = getApplication<Application>()
         runCatching {
-            app.contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val doc = DocumentFile.fromSingleUri(app, uri)
         val name = doc?.name ?: uri.lastPathSegment?.substringAfterLast('/') ?: "study_pack.zip"
@@ -214,19 +261,13 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeZipSource(id: String) {
         val updated = _uiState.value.settings.zipSources.filterNot { it.id == id }
-        viewModelScope.launch {
-            prefs.saveZipSources(updated)
-        }
+        viewModelScope.launch { prefs.saveZipSources(updated) }
     }
-
-    // ---- Settings: Zero-Copy Model Folder & Model Loading ----
 
     fun setModelFolder(treeUri: Uri) {
         val app = getApplication<Application>()
         runCatching {
-            app.contentResolver.takePersistableUriPermission(
-                treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+            app.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val resolvedPath = StoragePathResolver.resolveTreeUriToPath(treeUri)
         viewModelScope.launch {
@@ -268,10 +309,7 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefs.setSelectedModel(entry.absolutePath, entry.name)
             _uiState.update {
-                it.copy(
-                    isModelLoading = true,
-                    modelStatusMessage = "Memory-mapping ${entry.name}..."
-                )
+                it.copy(isModelLoading = true, modelStatusMessage = "Memory-mapping ${entry.name}...")
             }
             val result = llamaEngine.loadModel(entry.absolutePath)
             result.fold(
@@ -281,7 +319,7 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
                             isModelLoading = false,
                             loadedModelName = entry.name,
                             modelStatusMessage = "Loaded directly from storage (0 MB copied)",
-                            snackbarMessage = "AI Ready: ${entry.name}"
+                            snackbarMessage = "Local AI Ready: ${entry.name}"
                         )
                     }
                 },
@@ -303,22 +341,15 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             llamaEngine.unloadModel()
             _uiState.update {
-                it.copy(
-                    loadedModelName = null,
-                    modelStatusMessage = "Model unloaded from memory"
-                )
+                it.copy(loadedModelName = null, modelStatusMessage = "Model unloaded from memory")
             }
         }
     }
 
-    // ---- Settings: RAG Sources ----
-
     fun addRagFile(uri: Uri) {
         val app = getApplication<Application>()
         runCatching {
-            app.contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val doc = DocumentFile.fromSingleUri(app, uri)
         val name = doc?.name ?: uri.lastPathSegment?.substringAfterLast('/') ?: "notes.txt"
@@ -337,9 +368,7 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
     fun addRagFolder(treeUri: Uri) {
         val app = getApplication<Application>()
         runCatching {
-            app.contentResolver.takePersistableUriPermission(
-                treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+            app.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val doc = DocumentFile.fromTreeUri(app, treeUri)
         val name = doc?.name ?: "RAG Folder"
@@ -364,16 +393,11 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isIndexingRag = true) }
             val count = ragEngine.rebuildIndex(sources)
-            _uiState.update {
-                it.copy(
-                    isIndexingRag = false,
-                    ragChunkCount = count
-                )
-            }
+            _uiState.update { it.copy(isIndexingRag = false, ragChunkCount = count) }
         }
     }
 
-    // ---- On-Device AI Chat with RAG ----
+    // ---- Hybrid AI Chat (API when online + key, else On-Device GGUF; Fast / Thorough / Auto) ----
 
     fun clearChat() {
         stopGeneration()
@@ -384,10 +408,14 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
         llamaEngine.stopGeneration()
         generationJob?.cancel()
         generationJob = null
+        backgroundThoroughJob?.cancel()
+        backgroundThoroughJob = null
         _uiState.update { state ->
             state.copy(
                 isGenerating = false,
-                chatMessages = state.chatMessages.map { it.copy(isStreaming = false) }
+                chatMessages = state.chatMessages.map {
+                    it.copy(isStreaming = false, isBackgroundThoroughPending = false)
+                }
             )
         }
     }
@@ -396,147 +424,313 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = userText.trim()
         if (trimmed.isEmpty() || _uiState.value.isGenerating) return
 
+        val onlineNow = geminiApi.isOnline()
+        _uiState.update { it.copy(isOnline = onlineNow) }
+
         val stateSnapshot = _uiState.value
         val settings = stateSnapshot.settings
         val session = stateSnapshot.activeSession
+        val circled = stateSnapshot.circledSelection
+        val responseMode = settings.aiResponseMode
+        val useApi = settings.preferApiWhenOnline && onlineNow && settings.geminiApiKey.isNotBlank()
 
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             isUser = true,
-            content = trimmed
+            content = trimmed,
+            hasImageAttachment = circled != null
         )
-        val assistantId = UUID.randomUUID().toString()
-        val placeholderAiMsg = ChatMessage(
-            id = assistantId,
+        val firstPassMode = if (responseMode == AiResponseMode.THOROUGH) AiResponseMode.THOROUGH else AiResponseMode.FAST
+        val firstMsgId = UUID.randomUUID().toString()
+        val engineLabel = if (useApi) "API · ${settings.apiModelId}" else (stateSnapshot.loadedModelName ?: "Offline")
+
+        val placeholderMsg = ChatMessage(
+            id = firstMsgId,
             isUser = false,
             content = "",
-            isStreaming = true
+            isStreaming = true,
+            modeBadge = firstPassMode.label,
+            engineBadge = engineLabel
         )
 
+        // Consume circled attachment on send
         _uiState.update {
             it.copy(
-                chatMessages = it.chatMessages + userMsg + placeholderAiMsg,
-                isGenerating = true
+                chatMessages = it.chatMessages + userMsg + placeholderMsg,
+                isGenerating = true,
+                circledSelection = null
             )
         }
 
         generationJob = viewModelScope.launch {
-            // 1. Retrieve relevant RAG chunks offline
             val ragQuery = buildString {
                 append(trimmed)
+                if (circled != null && circled.extractedText.isNotBlank()) {
+                    append(" ").append(circled.extractedText.take(300))
+                }
                 if (session != null) {
-                    append(" ")
-                    append(session.chapter.title)
+                    append(" ").append(session.chapter.title)
                 }
             }
             val ragHits = withContext(Dispatchers.Default) {
                 ragEngine.search(ragQuery, topK = settings.ragTopK)
             }
 
-            // 2. If no GGUF model is loaded, try auto-loading saved model or show helpful RAG fallback
-            if (!llamaEngine.isModelLoaded) {
-                val savedPath = settings.selectedModelPath
-                if (savedPath != null && llamaEngine.isNativeEngineAvailable) {
-                    val loadRes = llamaEngine.loadModel(savedPath)
-                    if (loadRes.isSuccess) {
-                        _uiState.update { it.copy(loadedModelName = settings.selectedModelName) }
+            // Attach retrieved RAG hits immediately
+            _uiState.update { st ->
+                st.copy(
+                    chatMessages = st.chatMessages.map { m ->
+                        if (m.id == firstMsgId) m.copy(ragHits = ragHits) else m
                     }
-                }
+                )
             }
 
-            if (!llamaEngine.isModelLoaded) {
-                val fallback = buildString {
-                    append("No on-device GGUF model is loaded yet. Open **Settings → On-Device AI Model** to pick your local model folder and tap a `.gguf` file (zero-copy).")
-                    if (ragHits.isNotEmpty()) {
-                        append("\n\nHowever, your offline RAG index found ${ragHits.size} relevant passage(s) below:")
-                    }
-                }
+            val pageCtx = if (stateSnapshot.usePageContextInAi) stateSnapshot.currentPageContext else ""
+
+            val firstOk = runSinglePass(
+                targetMessageId = firstMsgId,
+                useApi = useApi,
+                settings = settings,
+                session = session,
+                userQuestion = trimmed,
+                circled = circled,
+                pageContext = pageCtx,
+                ragHits = ragHits,
+                depthMode = firstPassMode
+            )
+
+            // If Auto mode succeeded on Fast pass, automatically launch Thorough pass in background!
+            if (firstOk && responseMode == AiResponseMode.AUTO) {
                 _uiState.update { st ->
                     st.copy(
                         isGenerating = false,
-                        chatMessages = st.chatMessages.map { msg ->
-                            if (msg.id == assistantId) {
-                                msg.copy(content = fallback, ragHits = ragHits, isStreaming = false)
-                            } else msg
+                        chatMessages = st.chatMessages.map { m ->
+                            if (m.id == firstMsgId) m.copy(isBackgroundThoroughPending = true) else m
                         }
                     )
                 }
-                return@launch
-            }
 
-            // 3. Build grounded ChatML-compatible prompt with RAG + Page Context
-            val fullPrompt = buildPrompt(
-                userQuestion = trimmed,
-                session = session,
-                pageContext = if (stateSnapshot.usePageContextInAi) stateSnapshot.currentPageContext else "",
-                ragHits = ragHits
-            )
-
-            // Attach RAG hits immediately
-            _uiState.update { st ->
-                st.copy(
-                    chatMessages = st.chatMessages.map { msg ->
-                        if (msg.id == assistantId) msg.copy(ragHits = ragHits) else msg
-                    }
-                )
-            }
-
-            val accumulated = StringBuilder()
-            runCatching {
-                llamaEngine.generateStream(
-                    prompt = fullPrompt,
-                    nCtx = settings.nCtx,
-                    nThreads = settings.nThreads,
-                    maxTokens = settings.maxTokens,
-                    temperature = settings.temperature
-                ).collect { chunk ->
-                    accumulated.append(chunk)
-                    val currentText = accumulated.toString()
+                backgroundThoroughJob?.cancel()
+                backgroundThoroughJob = viewModelScope.launch {
+                    val thoroughText = runSinglePassCapture(
+                        useApi = useApi,
+                        settings = settings,
+                        session = session,
+                        userQuestion = trimmed,
+                        circled = circled,
+                        pageContext = pageCtx,
+                        ragHits = ragHits,
+                        depthMode = AiResponseMode.THOROUGH
+                    )
                     _uiState.update { st ->
-                        st.copy(
-                            chatMessages = st.chatMessages.map { msg ->
-                                if (msg.id == assistantId) msg.copy(content = currentText) else msg
-                            }
-                        )
-                    }
-                }
-            }.onFailure { err ->
-                val msgText = if (accumulated.isNotEmpty()) {
-                    accumulated.toString()
-                } else {
-                    "Inference interrupted: ${err.message ?: "unknown error"}"
-                }
-                _uiState.update { st ->
-                    st.copy(
-                        chatMessages = st.chatMessages.map { msg ->
-                            if (msg.id == assistantId) msg.copy(content = msgText, isStreaming = false) else msg
+                        val updated = st.chatMessages.map { m ->
+                            if (m.id == firstMsgId) m.copy(isBackgroundThoroughPending = false) else m
                         }
-                    )
-                }
-            }
-
-            _uiState.update { st ->
-                st.copy(
-                    isGenerating = false,
-                    chatMessages = st.chatMessages.map { msg ->
-                        if (msg.id == assistantId) msg.copy(isStreaming = false) else msg
+                        if (!thoroughText.isNullOrBlank()) {
+                            val followUp = ChatMessage(
+                                id = UUID.randomUUID().toString(),
+                                isUser = false,
+                                content = "That response was fast — here is a thorough explanation:\n\n$thoroughText",
+                                ragHits = ragHits,
+                                isStreaming = false,
+                                modeBadge = "Thorough",
+                                engineBadge = engineLabel
+                            )
+                            st.copy(chatMessages = updated + followUp)
+                        } else {
+                            st.copy(chatMessages = updated)
+                        }
                     }
-                )
+                }
+            } else {
+                _uiState.update { it.copy(isGenerating = false) }
             }
         }
     }
 
-    private fun buildPrompt(
+    private suspend fun runSinglePass(
+        targetMessageId: String,
+        useApi: Boolean,
+        settings: AppSettings,
+        session: ActiveSession?,
         userQuestion: String,
+        circled: CircledSelection?,
+        pageContext: String,
+        ragHits: List<RagHit>,
+        depthMode: AiResponseMode
+    ): Boolean {
+        val sysPrompt = buildSystemInstruction(session, pageContext, circled, ragHits, depthMode)
+        val maxOut = if (depthMode == AiResponseMode.FAST) 220 else maxOf(settings.maxTokens, 1024)
+        val temp = if (depthMode == AiResponseMode.FAST) 0.25f else settings.temperature
+
+        if (useApi) {
+            val res = geminiApi.generateContent(
+                apiKey = settings.geminiApiKey,
+                modelId = settings.apiModelId,
+                systemInstruction = sysPrompt,
+                userPrompt = userQuestion,
+                imagePngBytes = circled?.pngBytes,
+                maxOutputTokens = maxOut,
+                temperature = temp
+            )
+            return res.fold(
+                onSuccess = { text ->
+                    _uiState.update { st ->
+                        st.copy(
+                            chatMessages = st.chatMessages.map { m ->
+                                if (m.id == targetMessageId) m.copy(content = text, isStreaming = false) else m
+                            }
+                        )
+                    }
+                    true
+                },
+                onFailure = { err ->
+                    _uiState.update { st ->
+                        st.copy(
+                            chatMessages = st.chatMessages.map { m ->
+                                if (m.id == targetMessageId) {
+                                    m.copy(
+                                        content = "API request failed (${err.message}). Check your key or switch to offline GGUF in Settings.",
+                                        isStreaming = false
+                                    )
+                                } else m
+                            }
+                        )
+                    }
+                    false
+                }
+            )
+        }
+
+        // On-device llama.cpp path
+        if (!llamaEngine.isModelLoaded) {
+            val savedPath = settings.selectedModelPath
+            if (savedPath != null && llamaEngine.isNativeEngineAvailable) {
+                val loadRes = llamaEngine.loadModel(savedPath)
+                if (loadRes.isSuccess) {
+                    _uiState.update { it.copy(loadedModelName = settings.selectedModelName) }
+                }
+            }
+        }
+
+        if (!llamaEngine.isModelLoaded) {
+            val fallback = buildString {
+                append("No active AI engine. Add a Google AI Studio API key in **Settings → Hybrid AI** (auto-used when online), or pick a local `.gguf` folder for offline mode.")
+                if (ragHits.isNotEmpty()) {
+                    append("\n\nYour offline RAG index still found ${ragHits.size} relevant passage(s) below:")
+                }
+            }
+            _uiState.update { st ->
+                st.copy(
+                    chatMessages = st.chatMessages.map { m ->
+                        if (m.id == targetMessageId) m.copy(content = fallback, isStreaming = false) else m
+                    }
+                )
+            }
+            return false
+        }
+
+        val chatMlPrompt = "<|im_start|>system\n$sysPrompt<|im_end|>\n<|im_start|>user\n$userQuestion<|im_end|>\n<|im_start|>assistant\n"
+        val accumulated = StringBuilder()
+        var succeeded = true
+        runCatching {
+            llamaEngine.generateStream(
+                prompt = chatMlPrompt,
+                nCtx = settings.nCtx,
+                nThreads = settings.nThreads,
+                maxTokens = if (depthMode == AiResponseMode.FAST) 180 else settings.maxTokens,
+                temperature = temp
+            ).collect { chunk ->
+                accumulated.append(chunk)
+                val currentText = accumulated.toString()
+                _uiState.update { st ->
+                    st.copy(
+                        chatMessages = st.chatMessages.map { m ->
+                            if (m.id == targetMessageId) m.copy(content = currentText) else m
+                        }
+                    )
+                }
+            }
+        }.onFailure { err ->
+            succeeded = false
+            val msgText = if (accumulated.isNotEmpty()) accumulated.toString()
+            else "On-device inference interrupted: ${err.message ?: "unknown error"}"
+            _uiState.update { st ->
+                st.copy(
+                    chatMessages = st.chatMessages.map { m ->
+                        if (m.id == targetMessageId) m.copy(content = msgText, isStreaming = false) else m
+                    }
+                )
+            }
+        }
+
+        _uiState.update { st ->
+            st.copy(
+                chatMessages = st.chatMessages.map { m ->
+                    if (m.id == targetMessageId) m.copy(isStreaming = false) else m
+                }
+            )
+        }
+        return succeeded && accumulated.isNotEmpty()
+    }
+
+    private suspend fun runSinglePassCapture(
+        useApi: Boolean,
+        settings: AppSettings,
+        session: ActiveSession?,
+        userQuestion: String,
+        circled: CircledSelection?,
+        pageContext: String,
+        ragHits: List<RagHit>,
+        depthMode: AiResponseMode
+    ): String? {
+        val sysPrompt = buildSystemInstruction(session, pageContext, circled, ragHits, depthMode)
+        if (useApi) {
+            return geminiApi.generateContent(
+                apiKey = settings.geminiApiKey,
+                modelId = settings.apiModelId,
+                systemInstruction = sysPrompt,
+                userPrompt = userQuestion,
+                imagePngBytes = circled?.pngBytes,
+                maxOutputTokens = maxOf(settings.maxTokens, 1200),
+                temperature = settings.temperature
+            ).getOrNull()
+        }
+        if (!llamaEngine.isModelLoaded) return null
+        val chatMlPrompt = "<|im_start|>system\n$sysPrompt<|im_end|>\n<|im_start|>user\n$userQuestion<|im_end|>\n<|im_start|>assistant\n"
+        val sb = StringBuilder()
+        runCatching {
+            llamaEngine.generateStream(
+                prompt = chatMlPrompt,
+                nCtx = settings.nCtx,
+                nThreads = settings.nThreads,
+                maxTokens = settings.maxTokens,
+                temperature = settings.temperature
+            ).collect { sb.append(it) }
+        }
+        return sb.toString().trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun buildSystemInstruction(
         session: ActiveSession?,
         pageContext: String,
-        ragHits: List<com.yashraj.axiom.data.RagHit>
+        circled: CircledSelection?,
+        ragHits: List<RagHit>,
+        depthMode: AiResponseMode
     ): String {
-        val system = buildString {
-            append("You are Axiom, an offline JEE Physics, Chemistry, and Mathematics tutor. ")
-            append("Give clear, rigorous, step-by-step explanations with formulas where helpful. ")
+        return buildString {
+            append("You are Axiom, a sharp JEE Physics, Chemistry, and Mathematics tutor. ")
+            if (depthMode == AiResponseMode.FAST) {
+                append("MODE: FAST. Reply in 2 to 4 crisp sentences or short bullets with the core intuition/formula immediately. No fluff. ")
+            } else {
+                append("MODE: THOROUGH. Give a deep, crystal-clear, step-by-step conceptual explanation with underlying intuition, key formulas, common JEE Mains/Advanced traps, and a concrete example. ")
+            }
             if (session != null) {
-                append("Active chapter: ${session.chapter.title} (${session.chapter.subject}), Mode: ${session.mode.title}. ")
+                append("Active chapter: ${session.chapter.title} (${session.chapter.subject}), Study Mode: ${session.mode.title}. ")
+            }
+            if (circled != null && circled.extractedText.isNotBlank()) {
+                append("\n\nText extracted from user's circled region:\n")
+                append(circled.extractedText)
             }
             if (ragHits.isNotEmpty()) {
                 append("\n\nRelevant retrieved notes (RAG):\n")
@@ -546,10 +740,9 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (pageContext.isNotBlank()) {
                 append("\n\nCurrent HTML page excerpt:\n")
-                append(pageContext.take(1200))
+                append(pageContext.take(1100))
             }
         }
-        return "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$userQuestion<|im_end|>\n<|im_start|>assistant\n"
     }
 
     override fun onCleared() {

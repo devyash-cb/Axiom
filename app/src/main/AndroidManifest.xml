@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Hybrid API mode (used only when online and user configures an API key) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- Zero-copy direct access to local GGUF model folders & study ZIPs on device storage -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"

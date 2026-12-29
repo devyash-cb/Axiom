@@ -8,13 +8,20 @@ import kotlinx.coroutines.withContext
 import kotlin.math.ln
 
 /**
- * 100% offline BM25 chunk retrieval engine for local RAG notes, JSON question banks,
- * Markdown summaries, and HTML study pages.
+ * Two-layer 100% offline BM25 retrieval engine:
+ *  1. Global RAG sources configured in Settings
+ *  2. Active chapter-bundled RAG files inside the chapter ZIP's rag/ and questions/metadata.json
  */
 class RagEngine(private val context: Context) {
 
     @Volatile
-    private var chunks: List<RagChunk> = emptyList()
+    private var globalChunks: List<RagChunk> = emptyList()
+
+    @Volatile
+    private var chapterChunks: List<RagChunk> = emptyList()
+
+    @Volatile
+    private var combinedChunks: List<RagChunk> = emptyList()
 
     @Volatile
     private var docFreq: Map<String, Int> = emptyMap()
@@ -22,7 +29,7 @@ class RagEngine(private val context: Context) {
     @Volatile
     private var avgDocLen: Double = 1.0
 
-    val chunkCount: Int get() = chunks.size
+    val chunkCount: Int get() = combinedChunks.size
 
     private val supportedExtensions = setOf("txt", "md", "markdown", "json", "jsonl", "csv", "html", "htm")
 
@@ -33,36 +40,54 @@ class RagEngine(private val context: Context) {
     )
 
     suspend fun rebuildIndex(sources: List<RagSource>): Int = withContext(Dispatchers.IO) {
-        val newChunks = mutableListOf<RagChunk>()
+        val newGlobal = mutableListOf<RagChunk>()
 
         for (source in sources) {
             val uri = Uri.parse(source.uriString)
             if (source.isFolder) {
                 val tree = DocumentFile.fromTreeUri(context, uri)
                 if (tree != null && tree.isDirectory) {
-                    collectFromFolder(tree, newChunks, depth = 0)
+                    collectFromFolder(tree, newGlobal, depth = 0)
                 }
             } else {
                 val text = readTextFromUri(uri, source.displayName)
                 if (!text.isNullOrBlank()) {
-                    chunkAndAdd(source.displayName, text, newChunks)
+                    chunkAndAdd(source.displayName, text, newGlobal)
                 }
             }
         }
 
+        globalChunks = newGlobal
+        recomputeStats()
+        combinedChunks.size
+    }
+
+    suspend fun setChapterRagDocuments(docs: List<Pair<String, String>>): Int = withContext(Dispatchers.IO) {
+        val newChapter = mutableListOf<RagChunk>()
+        for ((name, text) in docs) {
+            chunkAndAdd(name, text, newChapter)
+        }
+        chapterChunks = newChapter
+        recomputeStats()
+        combinedChunks.size
+    }
+
+    private fun recomputeStats() {
+        val all = ArrayList<RagChunk>(globalChunks.size + chapterChunks.size).apply {
+            addAll(chapterChunks)
+            addAll(globalChunks)
+        }
         val df = mutableMapOf<String, Int>()
         var totalLen = 0L
-        for (chunk in newChunks) {
+        for (chunk in all) {
             totalLen += chunk.length
             for (term in chunk.tokens.keys) {
                 df[term] = (df[term] ?: 0) + 1
             }
         }
-
-        chunks = newChunks
+        combinedChunks = all
         docFreq = df
-        avgDocLen = if (newChunks.isEmpty()) 1.0 else totalLen.toDouble() / newChunks.size
-        newChunks.size
+        avgDocLen = if (all.isEmpty()) 1.0 else totalLen.toDouble() / all.size
     }
 
     private fun collectFromFolder(dir: DocumentFile, out: MutableList<RagChunk>, depth: Int) {
@@ -86,7 +111,6 @@ class RagEngine(private val context: Context) {
     private fun readTextFromUri(uri: Uri, name: String): String? {
         return runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                // Cap individual file read at 4 MB to keep indexing snappy on phone RAM
                 val bytes = stream.readNBytesCompat(4 * 1024 * 1024)
                 val raw = String(bytes, Charsets.UTF_8)
                 if (name.endsWith(".html", true) || name.endsWith(".htm", true)) {
@@ -151,7 +175,7 @@ class RagEngine(private val context: Context) {
     }
 
     fun search(query: String, topK: Int = 4): List<RagHit> {
-        val snapshot = chunks
+        val snapshot = combinedChunks
         if (snapshot.isEmpty()) return emptyList()
 
         val qTokens = tokenize(query).keys

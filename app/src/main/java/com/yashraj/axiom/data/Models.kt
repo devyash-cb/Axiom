@@ -30,6 +30,20 @@ enum class StartMode(
     }
 }
 
+enum class AiResponseMode(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    FAST("fast", "Fast", "Ultra-quick concise answer"),
+    THOROUGH("thorough", "Thorough", "Deep step-by-step JEE breakdown"),
+    AUTO("auto", "Auto", "Instant fast reply, then thorough follow-up in background");
+
+    companion object {
+        fun fromId(id: String?): AiResponseMode = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 enum class AppThemeMode(val id: String, val label: String) {
     DARK("dark", "Dark"),
     LIGHT("light", "Light"),
@@ -59,8 +73,8 @@ data class ChapterItem(
     val subject: String,
     val title: String,
     val subtitle: String,
-    val zipSourceId: String?, // null means built-in starter asset
-    val entryPath: String,    // path inside zip OR assets/starter_chapters/...
+    val zipSourceId: String?,
+    val entryPath: String,
     val sourceLabel: String,
     val lastMode: StartMode? = null
 )
@@ -93,12 +107,21 @@ data class RagHit(
     val score: Double
 )
 
+data class CircledSelection(
+    val extractedText: String,
+    val pngBytes: ByteArray?
+)
+
 data class ChatMessage(
     val id: String,
     val isUser: Boolean,
     val content: String,
     val ragHits: List<RagHit> = emptyList(),
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val modeBadge: String? = null,
+    val engineBadge: String? = null,
+    val isBackgroundThoroughPending: Boolean = false,
+    val hasImageAttachment: Boolean = false
 )
 
 data class AppSettings(
@@ -115,5 +138,9 @@ data class AppSettings(
     val temperature: Float = 0.45f,
     val maxTokens: Int = 512,
     val ragTopK: Int = 4,
-    val chapterLastModes: Map<String, String> = emptyMap()
+    val chapterLastModes: Map<String, String> = emptyMap(),
+    val geminiApiKey: String = "",
+    val apiModelId: String = "gemma-4-31b-it",
+    val preferApiWhenOnline: Boolean = true,
+    val aiResponseMode: AiResponseMode = AiResponseMode.AUTO
 )

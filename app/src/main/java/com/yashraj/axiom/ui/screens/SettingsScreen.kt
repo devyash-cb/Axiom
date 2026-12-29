@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -30,6 +32,8 @@ import androidx.compose.material.icons.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -39,20 +43,28 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yashraj.axiom.BuildConfig
+import com.yashraj.axiom.data.AiResponseMode
 import com.yashraj.axiom.data.AppThemeMode
 import com.yashraj.axiom.data.ModelFileEntry
 import com.yashraj.axiom.ui.theme.AxiomAmber
@@ -76,12 +88,17 @@ fun SettingsScreen(
     onAddRagFolder: (Uri) -> Unit,
     onRemoveRagSource: (String) -> Unit,
     onReindexRag: () -> Unit,
+    onUpdateApiConfig: (String?, String?, Boolean?) -> Unit,
+    onSetResponseMode: (AiResponseMode) -> Unit,
     onUpdateParams: (Int?, Int?, Float?, Int?, Int?) -> Unit,
     onSetTheme: (AppThemeMode) -> Unit,
     onToggleStarters: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var apiKeyInput by remember(state.settings.geminiApiKey) { mutableStateOf(state.settings.geminiApiKey) }
+    var modelIdInput by remember(state.settings.apiModelId) { mutableStateOf(state.settings.apiModelId) }
+    var showApiKey by remember { mutableStateOf(false) }
 
     val zipPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -112,13 +129,13 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "100% offline · Zero-copy local models · Custom ZIPs & RAG",
+                text = "Hybrid Gemma 4 31B API · Zero-copy offline GGUF · Modular ZIPs & RAG",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
-        // 1. Storage Permission Banner (Android 11+ All-Files Access for zero-copy mmap)
+        // 1. Storage Permission Banner
         if (!state.hasAllFilesAccess) {
             item {
                 Surface(
@@ -129,11 +146,7 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.Warning,
-                                contentDescription = null,
-                                tint = AxiomAmber
-                            )
+                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = AxiomAmber)
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 text = "Grant Storage Access for Zero-Copy Models",
@@ -143,7 +156,7 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Allow All-Files Access so Axiom can memory-map GGUF models directly from your storage folder without copying gigabytes.",
+                            text = "Allow All-Files Access so Axiom can memory-map GGUF models directly from device storage without copying.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -169,7 +182,114 @@ fun SettingsScreen(
             }
         }
 
-        // 2. On-Device AI Model Folder (Zero-Copy)
+        // 2. Hybrid AI & API Mode (Online-first Gemma 4 31B + Offline Fallback)
+        item {
+            SettingsSectionCard(
+                title = "Hybrid AI & API Mode",
+                subtitle = "Uses Google AI Studio API automatically when online + API key is set; falls back to local GGUF when offline.",
+                icon = Icons.Rounded.AutoAwesome,
+                accent = AxiomIndigo
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (state.isApiActive) AxiomCyan.copy(alpha = 0.14f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Active Engine: ${state.activeEngineLabel}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (state.isApiActive) AxiomCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Auto-use API when online", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = state.settings.preferApiWhenOnline,
+                        onCheckedChange = { onUpdateApiConfig(null, null, it) }
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = { Text("Google AI Studio API Key") },
+                    singleLine = true,
+                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = "Toggle API key visibility"
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = modelIdInput,
+                    onValueChange = { modelIdInput = it },
+                    label = { Text("API Model ID") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                FilledTonalButton(
+                    onClick = { onUpdateApiConfig(apiKeyInput, modelIdInput, null) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save API Settings")
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Text("Default Response Mode", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AiResponseMode.entries.forEach { mode ->
+                        val selected = state.settings.aiResponseMode == mode
+                        Surface(
+                            onClick = { onSetResponseMode(mode) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) AxiomIndigo else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. On-Device AI Model Folder (Zero-Copy)
         item {
             SettingsSectionCard(
                 title = "On-Device AI Model (Zero-Copy)",
@@ -212,10 +332,7 @@ fun SettingsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = state.modelStatusMessage ?: "Loading model...",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                        Text(state.modelStatusMessage ?: "Loading model...", style = MaterialTheme.typography.bodyMedium)
                     }
                 } else if (state.modelStatusMessage != null) {
                     Spacer(Modifier.height(8.dp))
@@ -260,11 +377,7 @@ fun SettingsScreen(
                                         )
                                     }
                                     if (isLoaded) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = "Loaded",
-                                            tint = AxiomEmerald
-                                        )
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = "Loaded", tint = AxiomEmerald)
                                     }
                                 }
                             }
@@ -296,10 +409,7 @@ fun SettingsScreen(
                     steps = 5
                 )
 
-                Text(
-                    "Temperature: ${String.format("%.2f", state.settings.temperature)}",
-                    style = MaterialTheme.typography.labelLarge
-                )
+                Text("Temperature: ${String.format("%.2f", state.settings.temperature)}", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     value = state.settings.temperature,
                     onValueChange = { onUpdateParams(null, null, it, null, null) },
@@ -308,11 +418,11 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Study Content ZIPs
+        // 4. Study Content ZIPs
         item {
             SettingsSectionCard(
                 title = "Study Content ZIPs",
-                subtitle = "Attach chapter HTML ZIPs (supports manifest.json or Subject/Chapter/index.html).",
+                subtitle = "Attach modular chapter ZIPs (index.html + html/, svg/, assets/, rag/, questions/).",
                 icon = Icons.Rounded.FolderZip,
                 accent = AxiomViolet
             ) {
@@ -380,11 +490,11 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Offline RAG Knowledge Base
+        // 5. RAG Knowledge Base
         item {
             SettingsSectionCard(
                 title = "RAG Knowledge Base",
-                subtitle = "Attach .txt, .md, .json, .csv, or .html notes & Q-banks for grounded AI answers.",
+                subtitle = "Global notes & Q-banks (plus auto-indexed rag/ and questions/ inside chapter ZIPs).",
                 icon = Icons.Rounded.LibraryBooks,
                 accent = AxiomEmerald
             ) {
@@ -470,7 +580,7 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Appearance & Version
+        // 6. Appearance & Version
         item {
             SettingsSectionCard(
                 title = "Appearance & Build",
@@ -490,12 +600,16 @@ fun SettingsScreen(
                             color = if (selected) AxiomIndigo else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
-                            )
+                            Box(
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }
@@ -520,12 +634,7 @@ private fun SettingsSectionCard(
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(22.dp)
-                )
+                Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = title,

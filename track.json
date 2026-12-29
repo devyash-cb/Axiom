@@ -1,8 +1,8 @@
 {
   "app_name": "Axiom",
-  "version_name": "1.0.0",
-  "version_code": 1,
+  "version_name": "1.1.0",
+  "version_code": 2,
   "build_channel": "debug",
   "llama_cpp_tag": "b5320",
-  "notes": "Edit this file and push to trigger an automatic APK build via GitHub Actions."
+  "notes": "v1.1.0: Hybrid Gemma 4 31B API + Offline llama.cpp, Fast/Thorough/Auto modes, Long-Press Circle-to-Ask, and modular Chapter ZIP rag/ + questions/ support."
 }

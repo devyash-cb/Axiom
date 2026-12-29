@@ -131,10 +131,10 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(if (state.loadedModelName != null) AxiomEmerald else AxiomAmber)
+                                        .background(if (state.isApiActive) AxiomCyan else if (state.loadedModelName != null) AxiomEmerald else AxiomAmber)
                                 )
                                 Text(
-                                    text = if (state.loadedModelName != null) "AI Ready" else "Setup AI",
+                                    text = when { state.isApiActive -> "API Ready"; state.loadedModelName != null -> "Local AI"; else -> "Setup AI" },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )

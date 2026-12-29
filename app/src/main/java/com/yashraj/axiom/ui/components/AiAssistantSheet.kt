@@ -1,6 +1,8 @@
 package com.yashraj.axiom.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,10 +26,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -49,24 +53,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yashraj.axiom.data.AiResponseMode
 import com.yashraj.axiom.data.ChatMessage
+import com.yashraj.axiom.data.CircledSelection
 import com.yashraj.axiom.data.RagHit
 import com.yashraj.axiom.ui.theme.AxiomAmber
 import com.yashraj.axiom.ui.theme.AxiomCyan
 import com.yashraj.axiom.ui.theme.AxiomEmerald
 import com.yashraj.axiom.ui.theme.AxiomIndigo
+import com.yashraj.axiom.ui.theme.AxiomViolet
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiAssistantSheet(
     chapterTitle: String,
-    loadedModelName: String?,
+    activeEngineLabel: String,
+    isApiActive: Boolean,
     ragChunkCount: Int,
+    responseMode: AiResponseMode,
     usePageContext: Boolean,
+    circledSelection: CircledSelection?,
     messages: List<ChatMessage>,
     isGenerating: Boolean,
+    onSelectResponseMode: (AiResponseMode) -> Unit,
     onTogglePageContext: (Boolean) -> Unit,
+    onClearCircledSelection: () -> Unit,
     onSendPrompt: (String) -> Unit,
     onStopGeneration: () -> Unit,
     onClearChat: () -> Unit,
@@ -91,7 +106,7 @@ fun AiAssistantSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.86f)
+                .fillMaxHeight(0.88f)
                 .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp)
@@ -120,15 +135,16 @@ fun AiAssistantSheet(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Axiom Offline AI",
+                        text = "Axiom Hybrid AI",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = loadedModelName ?: "No GGUF model loaded (Settings)",
+                        text = activeEngineLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (loadedModelName != null) AxiomEmerald else AxiomAmber,
-                        maxLines = 1
+                        color = if (isApiActive) AxiomCyan else AxiomEmerald,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -144,6 +160,41 @@ fun AiAssistantSheet(
             }
 
             Spacer(Modifier.height(10.dp))
+
+            // Fast / Thorough / Auto Segmented Control
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AiResponseMode.entries.forEach { mode ->
+                        val selected = responseMode == mode
+                        Surface(
+                            onClick = { onSelectResponseMode(mode) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) AxiomIndigo else Color.Transparent,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
 
             // Context & RAG chips
             Row(
@@ -170,7 +221,16 @@ fun AiAssistantSheet(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            // Circled Region Preview Card (from Long-Press Circle-to-Ask)
+            if (circledSelection != null) {
+                Spacer(Modifier.height(8.dp))
+                CircledPreviewBanner(
+                    selection = circledSelection,
+                    onClear = onClearCircledSelection
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
 
             // Chat History
             if (messages.isEmpty()) {
@@ -182,23 +242,33 @@ fun AiAssistantSheet(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "Ask anything about $chapterTitle",
+                        text = if (circledSelection != null) "Ask about your circled region"
+                        else "Ask anything about $chapterTitle",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Runs 100% on-device with your local GGUF model & RAG notes.",
+                        text = responseMode.subtitle,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(16.dp))
 
-                    val suggestions = listOf(
-                        "Summarize key formulas on this page",
-                        "Quiz me with 2 JEE Mains traps",
-                        "Explain the hardest concept simply"
-                    )
+                    val suggestions = if (circledSelection != null) {
+                        listOf(
+                            "Explain what I circled step-by-step",
+                            "Give me the key intuition & JEE trap here",
+                            "Summarize this circled part in 3 bullets"
+                        )
+                    } else {
+                        listOf(
+                            "Summarize key formulas on this page",
+                            "Quiz me with 2 JEE Mains traps",
+                            "Explain the hardest concept simply"
+                        )
+                    }
+
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = 4.dp)
@@ -246,7 +316,12 @@ fun AiAssistantSheet(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = { Text("Ask your offline AI tutor...") },
+                    placeholder = {
+                        Text(
+                            if (circledSelection != null) "Ask about the circled part..."
+                            else "Ask Axiom (${responseMode.label})..."
+                        )
+                    },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(18.dp),
                     maxLines = 3
@@ -281,6 +356,59 @@ fun AiAssistantSheet(
 }
 
 @Composable
+private fun CircledPreviewBanner(
+    selection: CircledSelection,
+    onClear: () -> Unit
+) {
+    val bitmap = remember(selection.pngBytes) {
+        selection.pngBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = AxiomCyan.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, AxiomCyan.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "Circled screenshot",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Circled Region Attached",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = AxiomCyan
+                )
+                Text(
+                    text = selection.extractedText.ifBlank { "Image crop ready for visual AI" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onClear) {
+                Icon(Icons.Rounded.Close, contentDescription = "Remove circled crop")
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatBubble(message: ChatMessage) {
     val isUser = message.isUser
     Column(
@@ -295,15 +423,73 @@ private fun ChatBubble(message: ChatMessage) {
                 bottomEnd = if (isUser) 4.dp else 18.dp
             ),
             color = if (isUser) AxiomIndigo else MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.fillMaxWidth(0.9f)
+            modifier = Modifier.fillMaxWidth(0.92f)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
+                if (!isUser && (message.modeBadge != null || message.engineBadge != null)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    ) {
+                        message.modeBadge?.let { badge ->
+                            val badgeColor = when (badge) {
+                                "Fast" -> AxiomAmber
+                                "Thorough" -> AxiomViolet
+                                else -> AxiomCyan
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = badgeColor.copy(alpha = 0.18f)
+                            ) {
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = badgeColor,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        message.engineBadge?.let { eng ->
+                            Text(
+                                text = eng,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (isUser && message.hasImageAttachment) {
+                    Text(
+                        text = "[Circled region attached]",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+
                 Text(
                     text = message.content.ifEmpty { if (message.isStreaming) "Thinking..." else "" } +
                         if (message.isStreaming && message.content.isNotEmpty()) " ▍" else "",
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (isUser) Color.White else MaterialTheme.colorScheme.onSurface
                 )
+
+                if (message.isBackgroundThoroughPending) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "Preparing thorough explanation in background…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AxiomViolet
+                        )
+                    }
+                }
 
                 if (message.ragHits.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))

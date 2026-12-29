@@ -1,7 +1,6 @@
 package com.yashraj.axiom.data
 
 import android.content.Context
-import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -32,6 +31,10 @@ class PreferencesRepository(private val context: Context) {
         val MAX_TOKENS = intPreferencesKey("max_tokens")
         val RAG_TOP_K = intPreferencesKey("rag_top_k")
         val CHAPTER_MODES_JSON = stringPreferencesKey("chapter_modes_json")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val API_MODEL_ID = stringPreferencesKey("api_model_id")
+        val PREFER_API_ONLINE = booleanPreferencesKey("prefer_api_online")
+        val AI_RESPONSE_MODE = stringPreferencesKey("ai_response_mode")
     }
 
     val settingsFlow: Flow<AppSettings> = context.axiomDataStore.data.map { prefs ->
@@ -49,7 +52,11 @@ class PreferencesRepository(private val context: Context) {
             temperature = prefs[Keys.TEMPERATURE] ?: 0.45f,
             maxTokens = prefs[Keys.MAX_TOKENS] ?: 512,
             ragTopK = prefs[Keys.RAG_TOP_K] ?: 4,
-            chapterLastModes = decodeStringMap(prefs[Keys.CHAPTER_MODES_JSON])
+            chapterLastModes = decodeStringMap(prefs[Keys.CHAPTER_MODES_JSON]),
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
+            apiModelId = prefs[Keys.API_MODEL_ID]?.ifBlank { "gemma-4-31b-it" } ?: "gemma-4-31b-it",
+            preferApiWhenOnline = prefs[Keys.PREFER_API_ONLINE] ?: true,
+            aiResponseMode = AiResponseMode.fromId(prefs[Keys.AI_RESPONSE_MODE])
         )
     }
 
@@ -59,6 +66,22 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun updateShowStarterChapters(show: Boolean) {
         context.axiomDataStore.edit { it[Keys.SHOW_STARTERS] = show }
+    }
+
+    suspend fun updateApiConfig(
+        apiKey: String? = null,
+        modelId: String? = null,
+        preferApiWhenOnline: Boolean? = null
+    ) {
+        context.axiomDataStore.edit { prefs ->
+            apiKey?.let { prefs[Keys.GEMINI_API_KEY] = it.trim() }
+            modelId?.let { prefs[Keys.API_MODEL_ID] = it.trim().ifBlank { "gemma-4-31b-it" } }
+            preferApiWhenOnline?.let { prefs[Keys.PREFER_API_ONLINE] = it }
+        }
+    }
+
+    suspend fun updateAiResponseMode(mode: AiResponseMode) {
+        context.axiomDataStore.edit { it[Keys.AI_RESPONSE_MODE] = mode.id }
     }
 
     suspend fun setModelFolder(uriString: String, resolvedPath: String?) {

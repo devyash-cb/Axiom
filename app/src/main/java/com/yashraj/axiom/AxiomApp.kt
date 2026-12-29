@@ -64,6 +64,8 @@ fun AxiomApp(viewModel: AxiomViewModel) {
                 interceptRequest = viewModel::interceptWebRequest,
                 onPageContextExtracted = viewModel::updateCurrentPageContext,
                 onTogglePageContext = viewModel::toggleUsePageContext,
+                onSelectResponseMode = viewModel::setAiResponseMode,
+                onSetCircledSelection = viewModel::setCircledSelection,
                 onSendAiPrompt = viewModel::sendAiPrompt,
                 onStopGeneration = viewModel::stopGeneration,
                 onClearChat = viewModel::clearChat,
@@ -101,13 +103,14 @@ fun AxiomApp(viewModel: AxiomViewModel) {
                             onAddRagFolder = viewModel::addRagFolder,
                             onRemoveRagSource = viewModel::removeRagSource,
                             onReindexRag = { viewModel.reindexRag() },
+                            onUpdateApiConfig = viewModel::updateApiConfig,
+                            onSetResponseMode = viewModel::setAiResponseMode,
                             onUpdateParams = viewModel::updateInferenceParams,
                             onSetTheme = viewModel::setThemeMode,
                             onToggleStarters = viewModel::setShowStarterChapters
                         )
                     }
 
-                    // Floating Pill Navigation Bar
                     FloatingPillNavBar(
                         selectedTab = selectedTab,
                         onSelectTab = { selectedTab = it },

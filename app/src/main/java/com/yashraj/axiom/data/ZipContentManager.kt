@@ -13,9 +13,8 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
- * Indexes study HTML chapters inside user-selected ZIP files (without copying
- * large archives when direct storage path is accessible) and serves HTML, CSS,
- * JS, SVGs, and images cleanly to WebView via virtual origin https://axiom.local/.
+ * Indexes modular chapter ZIP archives (Root/index.html + html/, svg/, assets/, rag/, questions/)
+ * and multi-chapter ZIPs, serving all assets offline over https://axiom.local/.
  */
 class ZipContentManager(private val context: Context) {
 
@@ -66,11 +65,51 @@ class ZipContentManager(private val context: Context) {
         }
     }
 
+    /**
+     * Reads chapter-bundled RAG files inside rag/ and questions/metadata.json from the chapter's ZIP.
+     */
+    fun extractChapterRagDocuments(
+        chapter: ChapterItem,
+        zipSources: List<ZipSource>
+    ): List<Pair<String, String>> {
+        val zipId = chapter.zipSourceId ?: return emptyList()
+        val source = zipSources.firstOrNull { it.id == zipId } ?: return emptyList()
+        val entries = listZipEntries(source)
+        if (entries.isEmpty()) return emptyList()
+
+        // Base directory of the chapter ("" if entryPath is "index.html", or "Subject/Chapter/")
+        val baseDir = chapter.entryPath.substringBeforeLast('/', "").let {
+            if (it.isEmpty()) "" else "$it/"
+        }
+
+        val ragEntries = entries.filter { raw ->
+            val name = raw.trimStart('/')
+            if (!name.startsWith(baseDir, ignoreCase = true)) return@filter false
+            val rel = name.substring(baseDir.length).lowercase()
+            val isRagFolder = rel.startsWith("rag/") &&
+                (rel.endsWith(".md") || rel.endsWith(".txt") || rel.endsWith(".json") || rel.endsWith(".jsonl") || rel.endsWith(".csv"))
+            val isQuestionsMeta = rel == "questions/metadata.json"
+            isRagFolder || isQuestionsMeta
+        }
+
+        val docs = mutableListOf<Pair<String, String>>()
+        for (entry in ragEntries.take(25)) {
+            val bytes = readZipEntry(source, entry) ?: continue
+            if (bytes.size > 2 * 1024 * 1024) continue
+            val text = String(bytes, Charsets.UTF_8).trim()
+            if (text.isNotEmpty()) {
+                val label = "Chapter ZIP · ${entry.substringAfterLast('/')}"
+                docs += label to text
+            }
+        }
+        return docs
+    }
+
     private fun indexZipSource(source: ZipSource): List<ChapterItem> {
         val entries = listZipEntries(source)
         if (entries.isEmpty()) return emptyList()
 
-        // 1. Check for optional manifest.json at zip root
+        // 1. Prefer manifest.json if present
         val manifestEntry = entries.firstOrNull {
             it.equals("manifest.json", ignoreCase = true) || it.endsWith("/manifest.json", ignoreCase = true)
         }
@@ -82,12 +121,33 @@ class ZipContentManager(private val context: Context) {
             }
         }
 
-        // 2. Auto-discover HTML chapters by folder hierarchy:
-        //    <Subject>/<Chapter>/index.html  OR  <Subject>/<Chapter>.html  OR  <Chapter>.html
+        // 2. Single-chapter archive convention: Root/index.html (ignore partials under html/ or rag/)
+        val rootIndex = entries.firstOrNull {
+            it.trimStart('/').equals("index.html", ignoreCase = true)
+        }
+        if (rootIndex != null) {
+            val cleanBase = source.displayName.substringBeforeLast('.')
+            return listOf(
+                ChapterItem(
+                    id = "${source.id}::$rootIndex",
+                    subject = inferSubjectFromName(source.displayName),
+                    title = prettifyName(cleanBase),
+                    subtitle = "Modular Chapter Archive (${source.displayName})",
+                    zipSourceId = source.id,
+                    entryPath = rootIndex.trimStart('/'),
+                    sourceLabel = source.displayName
+                )
+            )
+        }
+
+        // 3. Multi-chapter archive convention: <Subject>/<Chapter>/index.html or <Subject>/<Chapter>.html
         val htmlEntries = entries.filter { name ->
-            !name.startsWith("__MACOSX/") &&
-                !name.contains("/._") &&
-                (name.endsWith(".html", ignoreCase = true) || name.endsWith(".htm", ignoreCase = true))
+            val lower = name.lowercase()
+            !lower.startsWith("__macosx/") &&
+                !lower.contains("/._") &&
+                !lower.contains("/html/") &&
+                !lower.startsWith("html/") &&
+                (lower.endsWith(".html") || lower.endsWith(".htm"))
         }.sorted()
 
         return htmlEntries.map { entry ->
@@ -182,7 +242,6 @@ class ZipContentManager(private val context: Context) {
     }
 
     private fun listZipEntries(source: ZipSource): List<String> {
-        // Fast path: direct File via ZipFile when path is readable
         val directFile = source.resolvedPath?.let { File(it) }
         if (directFile != null && directFile.exists() && directFile.canRead()) {
             return runCatching {
@@ -191,7 +250,6 @@ class ZipContentManager(private val context: Context) {
                 }
             }.getOrDefault(emptyList())
         }
-        // Fallback path: ContentResolver stream
         return runCatching {
             context.contentResolver.openInputStream(Uri.parse(source.uriString))?.use { input ->
                 ZipInputStream(input).use { zis ->
@@ -244,7 +302,7 @@ class ZipContentManager(private val context: Context) {
             "css" -> "text/css"
             "js", "mjs" -> "application/javascript"
             "svg" -> "image/svg+xml"
-            "json" -> "application/json"
+            "json", "jsonl" -> "application/json"
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
             "webp" -> "image/webp"
