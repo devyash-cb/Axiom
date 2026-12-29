@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Visibility
@@ -78,6 +79,7 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     state: AxiomUiState,
+    onUpdateUserName: (String) -> Unit,
     onAddZip: (Uri) -> Unit,
     onRemoveZip: (String) -> Unit,
     onSelectModelFolder: (Uri) -> Unit,
@@ -88,33 +90,25 @@ fun SettingsScreen(
     onAddRagFolder: (Uri) -> Unit,
     onRemoveRagSource: (String) -> Unit,
     onReindexRag: () -> Unit,
-    onUpdateApiConfig: (String?, String?, Boolean?) -> Unit,
+    onUpdateApiConfig: (String?, String?, String?, Boolean?) -> Unit,
     onSetResponseMode: (AiResponseMode) -> Unit,
     onUpdateParams: (Int?, Int?, Float?, Int?, Int?) -> Unit,
+    onToggleUnloadWebView: (Boolean) -> Unit,
     onSetTheme: (AppThemeMode) -> Unit,
     onToggleStarters: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var nameInput by remember(state.settings.userName) { mutableStateOf(state.settings.userName) }
     var apiKeyInput by remember(state.settings.geminiApiKey) { mutableStateOf(state.settings.geminiApiKey) }
     var modelIdInput by remember(state.settings.apiModelId) { mutableStateOf(state.settings.apiModelId) }
+    var fallbackModelInput by remember(state.settings.fallbackApiModelId) { mutableStateOf(state.settings.fallbackApiModelId) }
     var showApiKey by remember { mutableStateOf(false) }
 
-    val zipPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> if (uri != null) onAddZip(uri) }
-
-    val modelFolderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri -> if (uri != null) onSelectModelFolder(uri) }
-
-    val ragFilePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> if (uri != null) onAddRagFile(uri) }
-
-    val ragFolderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri -> if (uri != null) onAddRagFolder(uri) }
+    val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) onAddZip(uri) }
+    val modelFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) onSelectModelFolder(uri) }
+    val ragFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) onAddRagFile(uri) }
+    val ragFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) onAddRagFolder(uri) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -122,17 +116,49 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.onBackground
-            )
+            Text("Settings", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onBackground)
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Hybrid Gemma 4 31B API · Zero-copy offline GGUF · Modular ZIPs & RAG",
+                text = "Profile · Hybrid 31B/27B API · Fast On-Device GGUF · Modular ZIPs",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        // 0. Profile & Display Name (unlocks Dev Mode when set to devyash)
+        item {
+            SettingsSectionCard(
+                title = "Profile",
+                subtitle = "Personalize your study workspace.",
+                icon = Icons.Rounded.Person,
+                accent = AxiomCyan
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("Your Name") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(onClick = { onUpdateUserName(nameInput) }) {
+                        Text("Save")
+                    }
+                }
+                if (state.settings.isDevMode) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Developer Mode active — Dev tab & hovering Dev Ball enabled.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AxiomAmber
+                    )
+                }
+            }
         }
 
         // 1. Storage Permission Banner
@@ -148,11 +174,7 @@ fun SettingsScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Warning, contentDescription = null, tint = AxiomAmber)
                             Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "Grant Storage Access for Zero-Copy Models",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            Text("Grant Storage Access for Zero-Copy Models", style = MaterialTheme.typography.titleMedium)
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -182,11 +204,11 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Hybrid AI & API Mode (Online-first Gemma 4 31B + Offline Fallback)
+        // 2. Hybrid AI & 503 Dual-Model Fallback
         item {
             SettingsSectionCard(
-                title = "Hybrid AI & API Mode",
-                subtitle = "Uses Google AI Studio API automatically when online + API key is set; falls back to local GGUF when offline.",
+                title = "Hybrid AI & 503 Fallback",
+                subtitle = "Uses primary API model online; immediately fails over to fallback model on 503 high demand.",
                 icon = Icons.Rounded.AutoAwesome,
                 accent = AxiomIndigo
             ) {
@@ -197,7 +219,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Active Engine: ${state.activeEngineLabel}",
+                        text = "Active: ${state.activeEngineLabel}",
                         style = MaterialTheme.typography.labelLarge,
                         color = if (state.isApiActive) AxiomCyan else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp)
@@ -205,7 +227,6 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -214,12 +235,11 @@ fun SettingsScreen(
                     Text("Auto-use API when online", style = MaterialTheme.typography.bodyMedium)
                     Switch(
                         checked = state.settings.preferApiWhenOnline,
-                        onCheckedChange = { onUpdateApiConfig(null, null, it) }
+                        onCheckedChange = { onUpdateApiConfig(null, null, null, it) }
                     )
                 }
 
                 Spacer(Modifier.height(8.dp))
-
                 OutlinedTextField(
                     value = apiKeyInput,
                     onValueChange = { apiKeyInput = it },
@@ -228,10 +248,7 @@ fun SettingsScreen(
                     visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { showApiKey = !showApiKey }) {
-                            Icon(
-                                imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "Toggle API key visibility"
-                            )
+                            Icon(if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = null)
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
@@ -239,20 +256,28 @@ fun SettingsScreen(
                 )
 
                 Spacer(Modifier.height(8.dp))
-
                 OutlinedTextField(
                     value = modelIdInput,
                     onValueChange = { modelIdInput = it },
-                    label = { Text("API Model ID") },
+                    label = { Text("Primary API Model (e.g. gemma-4-31b-it)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = fallbackModelInput,
+                    onValueChange = { fallbackModelInput = it },
+                    label = { Text("503 Fallback Model (e.g. gemma-3-27b-it)") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Spacer(Modifier.height(10.dp))
-
                 FilledTonalButton(
-                    onClick = { onUpdateApiConfig(apiKeyInput, modelIdInput, null) },
+                    onClick = { onUpdateApiConfig(apiKeyInput, modelIdInput, fallbackModelInput, null) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Save API Settings")
@@ -261,10 +286,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(14.dp))
                 Text("Default Response Mode", style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AiResponseMode.entries.forEach { mode ->
                         val selected = state.settings.aiResponseMode == mode
                         Surface(
@@ -273,10 +295,7 @@ fun SettingsScreen(
                             color = if (selected) AxiomIndigo else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+                            Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                 Text(
                                     text = mode.label,
                                     style = MaterialTheme.typography.labelLarge,
@@ -289,22 +308,36 @@ fun SettingsScreen(
             }
         }
 
-        // 3. On-Device AI Model Folder (Zero-Copy)
+        // 3. On-Device AI Model Folder (Zero-Copy) + WebView Unload Power Mode
         item {
             SettingsSectionCard(
                 title = "On-Device AI Model (Zero-Copy)",
-                subtitle = "Reads .gguf models directly from device storage via mmap — never copies files.",
+                subtitle = "Reads .gguf directly from storage via mmap. Use 4 threads on 8-core phones to avoid efficiency-core stalls.",
                 icon = Icons.Rounded.Memory,
                 accent = AxiomCyan
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilledTonalButton(
-                        onClick = { modelFolderPicker.launch(null) },
-                        modifier = Modifier.weight(1f)
-                    ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Unload WebView for Max AI Power", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Caches page state & frees WebView RAM while AI is open",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.unloadWebViewForLocalAi,
+                        onCheckedChange = onToggleUnloadWebView
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { modelFolderPicker.launch(null) }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Choose Model Folder")
@@ -317,7 +350,7 @@ fun SettingsScreen(
                 }
 
                 state.settings.modelFolderPath?.let { path ->
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         text = path,
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
@@ -328,7 +361,7 @@ fun SettingsScreen(
                 }
 
                 if (state.isModelLoading) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(10.dp))
@@ -344,7 +377,7 @@ fun SettingsScreen(
                 }
 
                 if (state.discoveredModels.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         state.discoveredModels.forEach { entry ->
                             val isLoaded = state.loadedModelName == entry.name
@@ -353,37 +386,19 @@ fun SettingsScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (isLoaded) AxiomEmerald.copy(alpha = 0.14f)
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isLoaded) AxiomEmerald else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                                ),
+                                border = BorderStroke(1.dp, if (isLoaded) AxiomEmerald else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = entry.name,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${entry.sizeFormatted} · Direct Storage",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Text(entry.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${entry.sizeFormatted} · Direct Storage", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    if (isLoaded) {
-                                        Icon(Icons.Rounded.CheckCircle, contentDescription = "Loaded", tint = AxiomEmerald)
-                                    }
+                                    if (isLoaded) Icon(Icons.Rounded.CheckCircle, contentDescription = "Loaded", tint = AxiomEmerald)
                                 }
                             }
                         }
                     }
-
                     if (state.loadedModelName != null) {
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(onClick = onUnloadModel, modifier = Modifier.fillMaxWidth()) {
@@ -392,13 +407,13 @@ fun SettingsScreen(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
-                Text("CPU Threads: ${state.settings.nThreads}", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(12.dp))
+                Text("CPU Threads: ${state.settings.nThreads} (recommended: 4)", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     value = state.settings.nThreads.toFloat(),
                     onValueChange = { onUpdateParams(it.roundToInt(), null, null, null, null) },
-                    valueRange = 1f..8f,
-                    steps = 6
+                    valueRange = 1f..6f,
+                    steps = 4
                 )
 
                 Text("Context Window: ${state.settings.nCtx} tokens", style = MaterialTheme.typography.labelLarge)
@@ -439,31 +454,15 @@ fun SettingsScreen(
                     Spacer(Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         state.settings.zipSources.forEach { src ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                            ) {
+                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = src.displayName,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Text(src.displayName, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         src.resolvedPath?.let { p ->
-                                            Text(
-                                                text = p,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Text(p, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                     IconButton(onClick = { onRemoveZip(src.id) }) {
@@ -482,10 +481,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Show built-in starter chapters", style = MaterialTheme.typography.bodyMedium)
-                    Switch(
-                        checked = state.settings.showStarterChapters,
-                        onCheckedChange = onToggleStarters
-                    )
+                    Switch(checked = state.settings.showStarterChapters, onCheckedChange = onToggleStarters)
                 }
             }
         }
@@ -493,27 +489,18 @@ fun SettingsScreen(
         // 5. RAG Knowledge Base
         item {
             SettingsSectionCard(
-                title = "RAG Knowledge Base",
-                subtitle = "Global notes & Q-banks (plus auto-indexed rag/ and questions/ inside chapter ZIPs).",
+                title = "Scoped RAG Knowledge Base",
+                subtitle = "Targeted retrieval: only top chunks matching your question or circled part are sent.",
                 icon = Icons.Rounded.LibraryBooks,
                 accent = AxiomEmerald
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = { ragFilePicker.launch(arrayOf("*/*")) },
-                        modifier = Modifier.weight(1f)
-                    ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { ragFilePicker.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Add File")
                     }
-                    FilledTonalButton(
-                        onClick = { ragFolderPicker.launch(null) },
-                        modifier = Modifier.weight(1f)
-                    ) {
+                    FilledTonalButton(onClick = { ragFolderPicker.launch(null) }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Add Folder")
@@ -521,7 +508,6 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(10.dp))
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -543,23 +529,12 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         state.settings.ragSources.forEach { src ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                            ) {
+                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = src.displayName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Text(src.displayName, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     IconButton(onClick = { onRemoveRagSource(src.id) }) {
                                         Icon(Icons.Rounded.Delete, contentDescription = "Remove RAG source")
                                     }
@@ -570,12 +545,12 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(10.dp))
-                Text("Top-K RAG Passages: ${state.settings.ragTopK}", style = MaterialTheme.typography.labelLarge)
+                Text("Top-K RAG Passages: ${state.settings.ragTopK} (lean default: 2)", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     value = state.settings.ragTopK.toFloat(),
                     onValueChange = { onUpdateParams(null, null, null, null, it.roundToInt()) },
-                    valueRange = 1f..8f,
-                    steps = 6
+                    valueRange = 1f..4f,
+                    steps = 2
                 )
             }
         }
@@ -588,10 +563,7 @@ fun SettingsScreen(
                 icon = Icons.Rounded.Storage,
                 accent = AxiomIndigo
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AppThemeMode.entries.forEach { mode ->
                         val selected = state.settings.themeMode == mode
                         Surface(
@@ -600,10 +572,7 @@ fun SettingsScreen(
                             color = if (selected) AxiomIndigo else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+                            Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                 Text(
                                     text = mode.label,
                                     style = MaterialTheme.typography.labelLarge,
@@ -636,18 +605,10 @@ private fun SettingsSectionCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
             }
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(14.dp))
             content()
         }

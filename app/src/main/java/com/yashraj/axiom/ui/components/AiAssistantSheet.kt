@@ -25,17 +25,19 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -55,44 +57,56 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yashraj.axiom.data.AiChatSession
 import com.yashraj.axiom.data.AiResponseMode
 import com.yashraj.axiom.data.ChatMessage
 import com.yashraj.axiom.data.CircledSelection
+import com.yashraj.axiom.data.PageMetadata
 import com.yashraj.axiom.data.RagHit
 import com.yashraj.axiom.ui.theme.AxiomAmber
 import com.yashraj.axiom.ui.theme.AxiomCyan
 import com.yashraj.axiom.ui.theme.AxiomEmerald
 import com.yashraj.axiom.ui.theme.AxiomIndigo
+import com.yashraj.axiom.ui.theme.AxiomRose
 import com.yashraj.axiom.ui.theme.AxiomViolet
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiAssistantSheet(
     chapterTitle: String,
+    pageMetadata: PageMetadata,
     activeEngineLabel: String,
     isApiActive: Boolean,
     ragChunkCount: Int,
     responseMode: AiResponseMode,
-    usePageContext: Boolean,
     circledSelection: CircledSelection?,
     messages: List<ChatMessage>,
+    pastSessions: List<AiChatSession>,
     isGenerating: Boolean,
+    generationStage: String?,
+    generationProgressPct: Int,
     onSelectResponseMode: (AiResponseMode) -> Unit,
-    onTogglePageContext: (Boolean) -> Unit,
     onClearCircledSelection: () -> Unit,
     onSendPrompt: (String) -> Unit,
     onStopGeneration: () -> Unit,
-    onClearChat: () -> Unit,
+    onNewSession: () -> Unit,
+    onOpenPastSession: (AiChatSession) -> Unit,
+    onDeletePastSession: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var input by remember { mutableStateOf("") }
+    var showHistory by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
-        if (messages.isNotEmpty()) {
+        if (messages.isNotEmpty() && !showHistory) {
             listState.animateScrollToItem(messages.lastIndex)
         }
     }
@@ -123,19 +137,14 @@ fun AiAssistantSheet(
                         .background(Brush.linearGradient(listOf(AxiomIndigo, AxiomCyan))),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                 }
 
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Axiom Hybrid AI",
+                        text = if (showHistory) "Past AI Sessions (${pastSessions.size})" else "Axiom Hybrid AI",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -148,206 +157,265 @@ fun AiAssistantSheet(
                     )
                 }
 
-                if (messages.isNotEmpty()) {
-                    IconButton(onClick = onClearChat) {
-                        Icon(
-                            imageVector = Icons.Rounded.Delete,
-                            contentDescription = "Clear Chat",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                IconButton(onClick = { showHistory = !showHistory }) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = "Past sessions",
+                        tint = if (showHistory) AxiomCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Fast / Thorough / Auto Segmented Control
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    AiResponseMode.entries.forEach { mode ->
-                        val selected = responseMode == mode
-                        Surface(
-                            onClick = { onSelectResponseMode(mode) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) AxiomIndigo else Color.Transparent,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 7.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            // Context & RAG chips
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = usePageContext,
-                    onClick = { onTogglePageContext(!usePageContext) },
-                    label = { Text("Page Context", style = MaterialTheme.typography.labelMedium) }
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Text(
-                        text = "RAG: $ragChunkCount chunks",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (ragChunkCount > 0) AxiomCyan else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                IconButton(onClick = {
+                    showHistory = false
+                    onNewSession()
+                }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "New AI session",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Circled Region Preview Card (from Long-Press Circle-to-Ask)
-            if (circledSelection != null) {
-                Spacer(Modifier.height(8.dp))
-                CircledPreviewBanner(
-                    selection = circledSelection,
-                    onClear = onClearCircledSelection
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            // Chat History
-            if (messages.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = if (circledSelection != null) "Ask about your circled region"
-                        else "Ask anything about $chapterTitle",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = responseMode.subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(16.dp))
-
-                    val suggestions = if (circledSelection != null) {
-                        listOf(
-                            "Explain what I circled step-by-step",
-                            "Give me the key intuition & JEE trap here",
-                            "Summarize this circled part in 3 bullets"
-                        )
-                    } else {
-                        listOf(
-                            "Summarize key formulas on this page",
-                            "Quiz me with 2 JEE Mains traps",
-                            "Explain the hardest concept simply"
-                        )
+            if (showHistory) {
+                Spacer(Modifier.height(10.dp))
+                if (pastSessions.isEmpty()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text("No past AI sessions saved yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp)
+                } else {
+                    val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.US) }
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(suggestions) { prompt ->
+                        items(pastSessions, key = { it.id }) { sess ->
                             Surface(
-                                onClick = { onSendPrompt(prompt) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                                onClick = {
+                                    onOpenPastSession(sess)
+                                    showHistory = false
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = prompt,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${sess.chapterTitle}${if (sess.topicLabel.isNotBlank()) " · ${sess.topicLabel}" else ""}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = AxiomCyan,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = sess.messages.firstOrNull { it.isUser }?.content ?: "AI Session",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${sess.messages.size} messages · ${fmt.format(Date(sess.updatedAtMs))}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeletePastSession(sess.id) }) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete session")
+                                    }
+                                }
                             }
                         }
                     }
                 }
             } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(vertical = 8.dp)
+                Spacer(Modifier.height(8.dp))
+
+                // Fast / Thorough / Auto Segmented Control
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(messages, key = { it.id }) { msg ->
-                        ChatBubble(msg)
+                    Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        AiResponseMode.entries.forEach { mode ->
+                            val selected = responseMode == mode
+                            Surface(
+                                onClick = { onSelectResponseMode(mode) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) AxiomIndigo else Color.Transparent,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-            }
 
-            Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(8.dp))
 
-            // Input Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = {
-                        Text(
-                            if (circledSelection != null) "Ask about the circled part..."
-                            else "Ask Axiom (${responseMode.label})..."
-                        )
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(18.dp),
-                    maxLines = 3
-                )
-
-                Surface(
-                    onClick = {
-                        if (isGenerating) {
-                            onStopGeneration()
-                        } else if (input.isNotBlank()) {
-                            val prompt = input
-                            input = ""
-                            onSendPrompt(prompt)
-                        }
-                    },
-                    shape = CircleShape,
-                    color = if (isGenerating) MaterialTheme.colorScheme.error else AxiomIndigo,
-                    modifier = Modifier.size(50.dp)
+                // Scoped Context Pill (Chapter + Active Topic/Subtopic + RAG count)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isGenerating) Icons.Rounded.Stop else Icons.Rounded.Send,
-                            contentDescription = if (isGenerating) "Stop" else "Send",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        val scopeText = buildString {
+                            append(chapterTitle)
+                            if (pageMetadata.topic.isNotBlank()) append(" · ${pageMetadata.topic}")
+                            if (pageMetadata.subtopic.isNotBlank()) append(" / ${pageMetadata.subtopic}")
+                        }
+                        Text(
+                            text = scopeText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
+                    }
+                    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Text(
+                            text = "RAG: $ragChunkCount",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (ragChunkCount > 0) AxiomCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                // Live Local Prefill / Progress Bar
+                if (isGenerating && !generationStage.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(generationStage, style = MaterialTheme.typography.labelMedium, color = AxiomCyan)
+                            if (generationProgressPct > 0) {
+                                Text("$generationProgressPct%", style = MaterialTheme.typography.labelMedium, color = AxiomCyan)
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { (generationProgressPct / 100f).coerceIn(0.05f, 1f) },
+                            color = AxiomCyan,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp))
+                        )
+                    }
+                }
+
+                // Circled Region Preview
+                if (circledSelection != null) {
+                    Spacer(Modifier.height(8.dp))
+                    CircledPreviewBanner(selection = circledSelection, onClear = onClearCircledSelection)
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                // Messages
+                if (messages.isEmpty()) {
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = if (circledSelection != null) "Ask about your circled region"
+                            else "Ask anything about $chapterTitle",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(responseMode.subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(14.dp))
+                        val suggestions = if (circledSelection != null) {
+                            listOf("Explain what I circled step-by-step", "What is the JEE trap here?", "Summarize this part in 3 bullets")
+                        } else {
+                            listOf("Explain this topic simply", "Give 2 JEE Mains traps here", "Key formulas to memorize")
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(suggestions) { prompt ->
+                                Surface(
+                                    onClick = { onSendPrompt(prompt) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                                ) {
+                                    Text(prompt, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        items(messages, key = { it.id }) { msg ->
+                            ChatBubble(msg)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                // Input Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        placeholder = {
+                            Text(if (circledSelection != null) "Ask about the circled part..." else "Ask Axiom (${responseMode.label})...")
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(18.dp),
+                        maxLines = 3
+                    )
+
+                    Surface(
+                        onClick = {
+                            if (isGenerating) {
+                                onStopGeneration()
+                            } else if (input.isNotBlank()) {
+                                val prompt = input
+                                input = ""
+                                onSendPrompt(prompt)
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (isGenerating) MaterialTheme.colorScheme.error else AxiomIndigo,
+                        modifier = Modifier.size(50.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isGenerating) Icons.Rounded.Stop else Icons.Rounded.Send,
+                                contentDescription = if (isGenerating) "Stop" else "Send",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -356,16 +424,10 @@ fun AiAssistantSheet(
 }
 
 @Composable
-private fun CircledPreviewBanner(
-    selection: CircledSelection,
-    onClear: () -> Unit
-) {
+private fun CircledPreviewBanner(selection: CircledSelection, onClear: () -> Unit) {
     val bitmap = remember(selection.pngBytes) {
-        selection.pngBytes?.let { bytes ->
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-        }
+        selection.pngBytes?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() }
     }
-
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = AxiomCyan.copy(alpha = 0.12f),
@@ -380,19 +442,13 @@ private fun CircledPreviewBanner(
             if (bitmap != null) {
                 Image(
                     bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "Circled screenshot",
+                    contentDescription = "Circled crop",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp))
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Circled Region Attached",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = AxiomCyan
-                )
+                Text("Circled Region + Targeted RAG", style = MaterialTheme.typography.labelLarge, color = AxiomCyan)
                 Text(
                     text = selection.extractedText.ifBlank { "Image crop ready for visual AI" },
                     style = MaterialTheme.typography.labelMedium,
@@ -438,35 +494,33 @@ private fun ChatBubble(message: ChatMessage) {
                                 "Thorough" -> AxiomViolet
                                 else -> AxiomCyan
                             }
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = badgeColor.copy(alpha = 0.18f)
-                            ) {
-                                Text(
-                                    text = badge,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = badgeColor,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
+                            Surface(shape = RoundedCornerShape(999.dp), color = badgeColor.copy(alpha = 0.18f)) {
+                                Text(badge, style = MaterialTheme.typography.labelMedium, color = badgeColor, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                             }
                         }
                         message.engineBadge?.let { eng ->
-                            Text(
-                                text = eng,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text(eng, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
 
+                if (!isUser && !message.statusNote.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = AxiomAmber.copy(alpha = 0.16f),
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    ) {
+                        Text(
+                            text = message.statusNote,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AxiomAmber,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
                 if (isUser && message.hasImageAttachment) {
-                    Text(
-                        text = "[Circled region attached]",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
+                    Text("[Circled region attached]", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.85f), modifier = Modifier.padding(bottom = 4.dp))
                 }
 
                 Text(
@@ -476,18 +530,27 @@ private fun ChatBubble(message: ChatMessage) {
                     color = if (isUser) Color.White else MaterialTheme.colorScheme.onSurface
                 )
 
+                if (!isUser && !message.devErrorDetail.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = AxiomRose.copy(alpha = 0.15f),
+                        border = BorderStroke(1.dp, AxiomRose.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = "DEV ERROR: ${message.devErrorDetail}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            color = AxiomRose,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
+
                 if (message.isBackgroundThoroughPending) {
                     Spacer(Modifier.height(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        Text(
-                            text = "Preparing thorough explanation in background…",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = AxiomViolet
-                        )
+                        Text("Preparing thorough explanation in background…", style = MaterialTheme.typography.labelMedium, color = AxiomViolet)
                     }
                 }
 
@@ -503,29 +566,19 @@ private fun ChatBubble(message: ChatMessage) {
 @Composable
 private fun RagSourcesAccordion(hits: List<RagHit>) {
     var expanded by remember { mutableStateOf(false) }
-
     Column {
         Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { expanded = !expanded }
-                .padding(vertical = 4.dp),
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { expanded = !expanded }.padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Description,
-                contentDescription = null,
-                tint = AxiomCyan,
-                modifier = Modifier.size(15.dp)
-            )
+            Icon(Icons.Rounded.Description, contentDescription = null, tint = AxiomCyan, modifier = Modifier.size(15.dp))
             Text(
-                text = if (expanded) "Hide ${hits.size} RAG sources" else "Used ${hits.size} RAG source(s)",
+                text = if (expanded) "Hide ${hits.size} targeted RAG source(s)" else "Used ${hits.size} targeted RAG source(s)",
                 style = MaterialTheme.typography.labelMedium,
                 color = AxiomCyan
             )
         }
-
         if (expanded) {
             Spacer(Modifier.height(6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -536,11 +589,7 @@ private fun RagSourcesAccordion(hits: List<RagHit>) {
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = hit.sourceName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = AxiomCyan
-                            )
+                            Text(hit.sourceName, style = MaterialTheme.typography.labelMedium, color = AxiomCyan)
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = hit.snippet.take(220) + if (hit.snippet.length > 220) "…" else "",

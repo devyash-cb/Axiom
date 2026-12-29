@@ -1,8 +1,8 @@
 {
   "app_name": "Axiom",
-  "version_name": "1.1.0",
-  "version_code": 2,
+  "version_name": "1.2.0",
+  "version_code": 3,
   "build_channel": "debug",
   "llama_cpp_tag": "b5320",
-  "notes": "v1.1.0: Hybrid Gemma 4 31B API + Offline llama.cpp, Fast/Thorough/Auto modes, Long-Press Circle-to-Ask, and modular Chapter ZIP rag/ + questions/ support."
+  "notes": "v1.2.0: Custom SVG logo, Chapter & Overall Analysis with 9 attempt classes, HTML shell progress & localStorage sync, practice session lifecycle, fixed local llama.cpp speed & WebView pause/unload + state caching, persistent AI sessions, 503 31B->27B fallback, scoped RAG, and secret devyash Dev Mode + live log console."
 }

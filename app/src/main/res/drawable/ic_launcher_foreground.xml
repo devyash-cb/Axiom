@@ -1,12 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#38BDF8"
-        android:pathData="M54,24 L79,78 L68.5,78 L63,65.5 L45,65.5 L39.5,78 L29,78 Z M54,41 L48.5,55.5 L59.5,55.5 Z" />
-    <path
-        android:fillColor="#A78BFA"
-        android:pathData="M54,18 L57,23 L54,28 L51,23 Z" />
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:scaleX="0.68"
+        android:scaleY="0.68"
+        android:pivotX="256"
+        android:pivotY="256">
+        <!-- Outer Orbital Ring -->
+        <path
+            android:pathData="M256,42 A214,214 0 1,1 255.9,42 Z"
+            android:fillColor="#00000000"
+            android:strokeWidth="3"
+            android:strokeColor="#995EEAD4"/>
+        <!-- Top Cyan Arc Highlight -->
+        <path
+            android:pathData="M105,105 A214,214 0 0,1 407,105"
+            android:fillColor="#00000000"
+            android:strokeWidth="4.5"
+            android:strokeLineCap="round"
+            android:strokeColor="#AA5EEAD4"/>
+        <!-- Mid Orbital Ring -->
+        <path
+            android:pathData="M256,64 A192,192 0 1,1 255.9,64 Z"
+            android:fillColor="#00000000"
+            android:strokeWidth="2.5"
+            android:strokeColor="#8838BDF8"/>
+        <!-- Inner Subtle Ring -->
+        <path
+            android:pathData="M256,88 A168,168 0 1,1 255.9,88 Z"
+            android:fillColor="#00000000"
+            android:strokeWidth="2"
+            android:strokeColor="#6638BDF8"/>
+
+        <!-- Orbital Glowing Nodes -->
+        <path android:pathData="M420,110 A8,8 0 1,1 419.9,110 Z" android:fillColor="#FF091124" android:strokeColor="#FF5EEAD4" android:strokeWidth="3"/>
+        <path android:pathData="M420,114.5 A3.5,3.5 0 1,1 419.9,114.5 Z" android:fillColor="#FFFFFFFF"/>
+        <path android:pathData="M81,372 A7,7 0 1,1 80.9,372 Z" android:fillColor="#FF38BDF8"/>
+        <path android:pathData="M120,112.5 A7.5,7.5 0 1,1 119.9,112.5 Z" android:fillColor="#FF091124" android:strokeColor="#FFFDE047" android:strokeWidth="2.5"/>
+        <path android:pathData="M120,117 A3,3 0 1,1 119.9,117 Z" android:fillColor="#FFFDE047"/>
+        <path android:pathData="M413,358.5 A7.5,7.5 0 1,1 412.9,358.5 Z" android:fillColor="#FF2DD4BF"/>
+        <path android:pathData="M239,441 A6,6 0 1,1 238.9,441 Z" android:fillColor="#FF818CF8"/>
+        <path android:pathData="M420,284.5 A6.5,6.5 0 1,1 419.9,284.5 Z" android:fillColor="#FF67E8F9"/>
+        <path android:pathData="M204,89.5 A6.5,6.5 0 1,1 203.9,89.5 Z" android:fillColor="#FFFBBF24"/>
+
+        <!-- Hexagonal Core -->
+        <path
+            android:pathData="M256,122 L372,189 L372,323 L256,390 L140,323 L140,189 Z"
+            android:fillColor="#EB050914"
+            android:strokeWidth="3">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="140" android:startY="122" android:endX="372" android:endY="390">
+                    <item android:offset="0.0" android:color="#FFFEF08A"/>
+                    <item android:offset="0.5" android:color="#FFF59E0B"/>
+                    <item android:offset="1.0" android:color="#FFB45309"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M256,134 L362,195 L362,317 L256,378 L150,317 L150,195 Z"
+            android:fillColor="#00000000"
+            android:strokeColor="#4D38BDF8"
+            android:strokeWidth="1.5"/>
+
+        <!-- Stylized A Peak Shadow -->
+        <path
+            android:pathData="M184,333 C170,333 168,313 184,297 L242,167 C250,151 264,151 272,167 L332,313 C340,331 324,343 308,331 L244,277"
+            android:fillColor="#00000000"
+            android:strokeColor="#FF020617"
+            android:strokeWidth="28"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"/>
+        <!-- Stylized A Peak Blue Gradient -->
+        <path
+            android:pathData="M184,328 C170,328 168,308 184,292 L242,162 C250,146 264,146 272,162 L332,308 C340,326 324,338 308,326 L244,272"
+            android:fillColor="#00000000"
+            android:strokeWidth="22"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="180" android:startY="150" android:endX="336" android:endY="332">
+                    <item android:offset="0.0" android:color="#FF67E8F9"/>
+                    <item android:offset="0.5" android:color="#FF0EA5E9"/>
+                    <item android:offset="1.0" android:color="#FF2563EB"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Specular Highlight -->
+        <path
+            android:pathData="M184,328 C170,328 168,308 184,292 L242,162 C250,146 264,146 272,162 L332,308 C340,326 324,338 308,326 L244,272"
+            android:fillColor="#00000000"
+            android:strokeColor="#60E0F2FE"
+            android:strokeWidth="4"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"/>
+
+        <!-- Gold Energy Crossbar & Star Node -->
+        <path
+            android:pathData="M180,306 L304,260"
+            android:fillColor="#00000000"
+            android:strokeWidth="16"
+            android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="180" android:startY="306" android:endX="304" android:endY="260">
+                    <item android:offset="0.0" android:color="#FFF59E0B"/>
+                    <item android:offset="0.55" android:color="#FFFDE047"/>
+                    <item android:offset="1.0" android:color="#FFFFFFFF"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M304,246 A14,14 0 1,1 303.9,246 Z"
+            android:fillColor="#FF050914"
+            android:strokeColor="#FFFDE047"
+            android:strokeWidth="3"/>
+        <path
+            android:pathData="M304,254 A6,6 0 1,1 303.9,254 Z"
+            android:fillColor="#FFFFFFFF"/>
+    </group>
 </vector>

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -11,6 +12,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +46,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.yashraj.axiom.data.AiChatSession
 import com.yashraj.axiom.data.AiResponseMode
+import com.yashraj.axiom.data.AxiomLogger
 import com.yashraj.axiom.data.CircledSelection
 import com.yashraj.axiom.ui.components.AiAssistantSheet
 import com.yashraj.axiom.ui.components.CircleToAskOverlay
@@ -52,6 +56,7 @@ import com.yashraj.axiom.ui.components.DraggableAiOrb
 import com.yashraj.axiom.ui.theme.subjectAccentColor
 import com.yashraj.axiom.ui.viewmodel.ActiveSession
 import com.yashraj.axiom.ui.viewmodel.AxiomUiState
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
@@ -61,13 +66,19 @@ fun ReaderScreen(
     session: ActiveSession,
     state: AxiomUiState,
     interceptRequest: (Uri) -> WebResourceResponse?,
-    onPageContextExtracted: (String) -> Unit,
-    onTogglePageContext: (Boolean) -> Unit,
+    onLoadChapterProgress: (String) -> String,
+    onSaveChapterProgress: (String, String) -> Unit,
+    onStartPracticeSession: (String, Int) -> Unit,
+    onRecordQuestionAttempt: (String, String) -> Unit,
+    onEndPracticeSession: (String, String?) -> Unit,
+    onUpdatePageMetadata: (String, String) -> Unit,
     onSelectResponseMode: (AiResponseMode) -> Unit,
     onSetCircledSelection: (CircledSelection?) -> Unit,
     onSendAiPrompt: (String) -> Unit,
     onStopGeneration: () -> Unit,
-    onClearChat: () -> Unit,
+    onNewAiSession: () -> Unit,
+    onOpenPastAiSession: (AiChatSession) -> Unit,
+    onDeletePastAiSession: (String) -> Unit,
     onBack: () -> Unit
 ) {
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
@@ -75,8 +86,108 @@ fun ReaderScreen(
     var showAiModal by remember { mutableStateOf(false) }
     var isCircleMode by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var cachedPageStateJson by remember { mutableStateOf<String?>(null) }
+    var wasUnloadedForAi by remember { mutableStateOf(false) }
 
     val accent = subjectAccentColor(session.chapter.subject)
+
+    fun flushAndExit() {
+        val wv = webViewRef
+        if (wv != null) {
+            val flushJs = """
+                (function(){
+                  try {
+                    if (window.__axiomFlushPracticeSession) window.__axiomFlushPracticeSession();
+                    if (window.AxiomProgressSync && window.AxiomProgressSync.getPendingPayload) {
+                      var p = window.AxiomProgressSync.getPendingPayload();
+                      if (p) return JSON.stringify(p);
+                    }
+                  } catch(e){}
+                  return '';
+                })()
+            """.trimIndent()
+            wv.evaluateJavascript(flushJs) { raw ->
+                val cleaned = decodeJsString(raw)
+                if (cleaned.isNotBlank() && cleaned != "null") {
+                    onSaveChapterProgress(session.chapter.id, cleaned)
+                }
+                onBack()
+            }
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler { flushAndExit() }
+
+    fun pauseAndCacheWebViewForAi(wv: WebView?, onReady: () -> Unit) {
+        if (wv == null) {
+            onReady()
+            return
+        }
+        val snapshotJs = """
+            (function(){
+              try {
+                var activeTopic = '';
+                var activeSub = '';
+                var activeTabId = '';
+                var pill = document.querySelector('.topic-pill.active, [data-topic].active, .tab-btn.active');
+                if (pill) {
+                  activeTopic = (pill.innerText || pill.getAttribute('data-topic') || '').trim();
+                  activeTabId = pill.getAttribute('data-topic') || pill.getAttribute('data-target') || pill.id || '';
+                }
+                var h2 = document.querySelector('section.active h2, .section.active h2, h2');
+                if (!activeTopic && h2) activeTopic = (h2.innerText || '').trim();
+                var h3 = document.querySelector('section.active h3, .section.active h3, h3');
+                if (h3) activeSub = (h3.innerText || '').trim();
+                return JSON.stringify({
+                  scrollX: window.scrollX || 0,
+                  scrollY: window.scrollY || 0,
+                  hash: window.location.hash || '',
+                  activeTabId: activeTabId,
+                  topic: activeTopic,
+                  subtopic: activeSub
+                });
+              } catch(e) { return ''; }
+            })()
+        """.trimIndent()
+
+        wv.evaluateJavascript(snapshotJs) { raw ->
+            val snap = decodeJsString(raw)
+            if (snap.isNotBlank()) {
+                cachedPageStateJson = snap
+                runCatching {
+                    val obj = JSONObject(snap)
+                    onUpdatePageMetadata(obj.optString("topic", ""), obj.optString("subtopic", ""))
+                }
+            }
+            wv.onPause()
+            wv.pauseTimers()
+            if (state.settings.unloadWebViewForLocalAi && !state.isApiActive) {
+                AxiomLogger.v("WebViewShell", "Unloading WebView to about:blank to give 100% CPU/RAM to local AI")
+                wasUnloadedForAi = true
+                wv.loadUrl("about:blank")
+                wv.clearCache(false)
+            } else {
+                AxiomLogger.v("WebViewShell", "Paused background WebView animations/timers for AI session")
+                wasUnloadedForAi = false
+            }
+            onReady()
+        }
+    }
+
+    fun resumeWebViewAfterAi() {
+        val wv = webViewRef ?: return
+        wv.onResume()
+        wv.resumeTimers()
+        if (wasUnloadedForAi) {
+            AxiomLogger.v("WebViewShell", "Reloading chapter & restoring cached state snapshot after AI close")
+            wasUnloadedForAi = false
+            wv.loadUrl(session.url)
+        } else {
+            AxiomLogger.v("WebViewShell", "Resumed WebView seamlessly in place")
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -85,7 +196,7 @@ fun ReaderScreen(
             .onSizeChanged { containerSize = it }
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Sleek Reader Header
+            // Reader Header
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 2.dp,
@@ -100,14 +211,9 @@ fun ReaderScreen(
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
+                    IconButton(onClick = { flushAndExit() }) {
+                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface)
                     }
-
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = session.chapter.title,
@@ -117,16 +223,9 @@ fun ReaderScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = session.chapter.subject,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = accent
-                            )
+                            Text(session.chapter.subject, style = MaterialTheme.typography.labelMedium, color = accent)
                             Spacer(Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = accent.copy(alpha = 0.16f)
-                            ) {
+                            Surface(shape = RoundedCornerShape(999.dp), color = accent.copy(alpha = 0.16f)) {
                                 Text(
                                     text = session.mode.badgeLabel,
                                     style = MaterialTheme.typography.labelMedium,
@@ -136,29 +235,22 @@ fun ReaderScreen(
                             }
                         }
                     }
-
                     IconButton(onClick = { webViewRef?.reload() }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Reload page",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Reload page", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
 
-            // Offline HTML WebView
+            // Offline HTML Shell WebView
             AndroidView(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 factory = { context ->
                     WebView(context).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
-                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        settings.cacheMode = WebSettings.LOAD_DEFAULT
                         settings.builtInZoomControls = true
                         settings.displayZoomControls = false
                         settings.useWideViewPort = true
@@ -173,36 +265,123 @@ fun ReaderScreen(
                                 fun getChapterTitle(): String = session.chapter.title
 
                                 @JavascriptInterface
-                                fun sendContextToAi(text: String) {
-                                    onPageContextExtracted(text)
+                                fun getChapterId(): String = session.chapter.id
+
+                                @JavascriptInterface
+                                fun saveChapterProgress(chapterId: String, jsonStr: String) {
+                                    onSaveChapterProgress(chapterId, jsonStr)
+                                }
+
+                                @JavascriptInterface
+                                fun loadChapterProgress(chapterId: String): String {
+                                    return onLoadChapterProgress(chapterId.ifBlank { session.chapter.id })
+                                }
+
+                                @JavascriptInterface
+                                fun startPracticeSession(chapterId: String, totalQuestions: Int) {
+                                    onStartPracticeSession(chapterId, totalQuestions)
+                                }
+
+                                @JavascriptInterface
+                                fun recordQuestionAttempt(chapterId: String, attemptJson: String) {
+                                    onRecordQuestionAttempt(chapterId, attemptJson)
+                                }
+
+                                @JavascriptInterface
+                                fun endPracticeSession(chapterId: String, summaryJson: String) {
+                                    onEndPracticeSession(chapterId, summaryJson)
+                                }
+
+                                @JavascriptInterface
+                                fun updatePageMetadata(topic: String, subtopic: String) {
+                                    onUpdatePageMetadata(topic, subtopic)
                                 }
                             },
                             "AxiomBridge"
                         )
 
-                        webChromeClient = WebChromeClient()
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                if (consoleMessage != null) {
+                                    val msg = "${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                                    when (consoleMessage.messageLevel()) {
+                                        ConsoleMessage.MessageLevel.ERROR -> AxiomLogger.e("WebJS", msg)
+                                        ConsoleMessage.MessageLevel.WARNING -> AxiomLogger.w("WebJS", msg)
+                                        else -> AxiomLogger.v("WebJS", msg)
+                                    }
+                                }
+                                return super.onConsoleMessage(consoleMessage)
+                            }
+                        }
+
                         webViewClient = object : WebViewClient() {
-                            override fun shouldInterceptRequest(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): WebResourceResponse? {
+                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                 val uri = request?.url ?: return null
                                 return interceptRequest(uri)
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
-                                view?.evaluateJavascript(
-                                    "(function(){ return (document.body && document.body.innerText) ? document.body.innerText.slice(0, 2200) : ''; })()"
-                                ) { raw ->
-                                    val cleaned = raw
-                                        ?.trim('"')
-                                        ?.replace("\\n", "\n")
-                                        ?.replace("\\t", " ")
-                                        .orEmpty()
-                                    if (cleaned.isNotBlank()) {
-                                        onPageContextExtracted(cleaned)
+                                if (url == null || url == "about:blank") return
+
+                                // 1. Auto-sync any pending localStorage progress (AxiomProgressSync) into the native app
+                                val syncJs = """
+                                    (function(){
+                                      try {
+                                        if (window.AxiomProgressSync && window.AxiomProgressSync.getAllLocalProgress) {
+                                          var all = window.AxiomProgressSync.getAllLocalProgress();
+                                          if (all && typeof all === 'object') {
+                                            Object.keys(all).forEach(function(cid){
+                                              window.AxiomBridge.saveChapterProgress(cid, JSON.stringify(all[cid]));
+                                              if (window.AxiomProgressSync.markSynced) window.AxiomProgressSync.markSynced(cid);
+                                            });
+                                          }
+                                        }
+                                      } catch(e) {}
+                                    })();
+                                """.trimIndent()
+                                view?.evaluateJavascript(syncJs, null)
+
+                                // 2. Extract lightweight Topic + Subtopic metadata (never dumps bulky page text!)
+                                val metaJs = """
+                                    (function(){
+                                      var t = '';
+                                      var s = '';
+                                      var p = document.querySelector('.topic-pill.active, [data-topic].active, h1, h2');
+                                      if (p) t = (p.innerText || '').trim().slice(0, 100);
+                                      var h3 = document.querySelector('section.active h3, h3');
+                                      if (h3) s = (h3.innerText || '').trim().slice(0, 100);
+                                      return JSON.stringify({topic: t, subtopic: s});
+                                    })()
+                                """.trimIndent()
+                                view?.evaluateJavascript(metaJs) { raw ->
+                                    val decoded = decodeJsString(raw)
+                                    runCatching {
+                                        val obj = JSONObject(decoded)
+                                        onUpdatePageMetadata(obj.optString("topic", ""), obj.optString("subtopic", ""))
                                     }
+                                }
+
+                                // 3. Restore cached state snapshot if returning from an unloaded AI session
+                                val snap = cachedPageStateJson
+                                if (!snap.isNullOrBlank()) {
+                                    val escaped = JSONObject.quote(snap)
+                                    val restoreJs = """
+                                        (function(){
+                                          try {
+                                            var st = JSON.parse($escaped);
+                                            if (st.activeTabId) {
+                                              var btn = document.querySelector('[data-topic="'+st.activeTabId+'"], [data-target="'+st.activeTabId+'"], #'+st.activeTabId);
+                                              if (btn && btn.click) btn.click();
+                                            }
+                                            setTimeout(function(){
+                                              window.scrollTo(st.scrollX || 0, st.scrollY || 0);
+                                            }, 120);
+                                          } catch(e){}
+                                        })();
+                                    """.trimIndent()
+                                    view?.evaluateJavascript(restoreJs, null)
+                                    cachedPageStateJson = null
                                 }
                             }
                         }
@@ -212,7 +391,7 @@ fun ReaderScreen(
                     }
                 },
                 update = { view ->
-                    if (view.url != session.url) {
+                    if (!wasUnloadedForAi && view.url != session.url && view.url != "about:blank") {
                         view.loadUrl(session.url)
                     }
                 }
@@ -225,7 +404,11 @@ fun ReaderScreen(
                 containerSize = containerSize,
                 isAiReady = state.isApiActive || state.loadedModelName != null,
                 isApiActive = state.isApiActive,
-                onClick = { showAiModal = true },
+                onClick = {
+                    pauseAndCacheWebViewForAi(webViewRef) {
+                        showAiModal = true
+                    }
+                },
                 onLongClick = { isCircleMode = true }
             )
         }
@@ -246,7 +429,6 @@ fun ReaderScreen(
                         val cropRect = Rect(localLeft, localTop, localRight, localBottom)
                         val pngBytes = captureWebViewCropPng(wv, cropRect)
 
-                        // Also extract DOM text & SVG titles inside the circled box via JS (for offline Qwen 3B!)
                         val density = wv.resources.displayMetrics.density
                         val cssL = (localLeft / density).roundToInt()
                         val cssT = (localTop / density).roundToInt()
@@ -271,23 +453,16 @@ fun ReaderScreen(
                                   out.push(txt);
                                 }
                               }
-                              return out.join(' | ').slice(0, 1200);
+                              return out.join(' | ').slice(0, 800);
                             })()
                         """.trimIndent()
 
                         wv.evaluateJavascript(js) { raw ->
-                            val extracted = raw
-                                ?.trim('"')
-                                ?.replace("\\n", " ")
-                                ?.replace("\\t", " ")
-                                .orEmpty()
-                            onSetCircledSelection(
-                                CircledSelection(
-                                    extractedText = extracted,
-                                    pngBytes = pngBytes
-                                )
-                            )
-                            showAiModal = true
+                            val extracted = decodeJsString(raw)
+                            onSetCircledSelection(CircledSelection(extractedText = extracted, pngBytes = pngBytes))
+                            pauseAndCacheWebViewForAi(wv) {
+                                showAiModal = true
+                            }
                         }
                     } else {
                         showAiModal = true
@@ -299,23 +474,39 @@ fun ReaderScreen(
         if (showAiModal) {
             AiAssistantSheet(
                 chapterTitle = session.chapter.title,
+                pageMetadata = state.pageMetadata,
                 activeEngineLabel = state.activeEngineLabel,
                 isApiActive = state.isApiActive,
                 ragChunkCount = state.ragChunkCount,
                 responseMode = state.settings.aiResponseMode,
-                usePageContext = state.usePageContextInAi,
                 circledSelection = state.circledSelection,
                 messages = state.chatMessages,
+                pastSessions = state.aiSessions,
                 isGenerating = state.isGenerating,
+                generationStage = state.generationStage,
+                generationProgressPct = state.generationProgressPct,
                 onSelectResponseMode = onSelectResponseMode,
-                onTogglePageContext = onTogglePageContext,
                 onClearCircledSelection = { onSetCircledSelection(null) },
                 onSendPrompt = onSendAiPrompt,
                 onStopGeneration = onStopGeneration,
-                onClearChat = onClearChat,
-                onDismiss = { showAiModal = false }
+                onNewSession = onNewAiSession,
+                onOpenPastSession = onOpenPastAiSession,
+                onDeletePastSession = onDeletePastAiSession,
+                onDismiss = {
+                    showAiModal = false
+                    resumeWebViewAfterAi()
+                }
             )
         }
+    }
+}
+
+private fun decodeJsString(raw: String?): String {
+    if (raw.isNullOrBlank() || raw == "null") return ""
+    return runCatching {
+        JSONObject("{\"v\":$raw}").optString("v", "")
+    }.getOrElse {
+        raw.trim('"').replace("\\n", "\n").replace("\\\"", "\"")
     }
 }
 
@@ -333,7 +524,6 @@ private fun captureWebViewCropPng(webView: WebView, rect: Rect): ByteArray? {
         val cropped = Bitmap.createBitmap(full, x, y, w, h)
         full.recycle()
 
-        // Scale down if wider than 1024px to keep API uploads fast and token-efficient
         val maxDim = 1024
         val finalBmp = if (cropped.width > maxDim || cropped.height > maxDim) {
             val scale = maxDim.toFloat() / maxOf(cropped.width, cropped.height).toFloat()

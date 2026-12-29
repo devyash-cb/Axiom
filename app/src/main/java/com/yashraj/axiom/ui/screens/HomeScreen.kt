@@ -1,6 +1,7 @@
 package com.yashraj.axiom.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Functions
@@ -44,8 +46,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yashraj.axiom.R
 import com.yashraj.axiom.data.ChapterItem
 import com.yashraj.axiom.data.StartMode
 import com.yashraj.axiom.ui.components.StartChapterSheet
@@ -62,6 +66,7 @@ fun HomeScreen(
     onSelectSubject: (String) -> Unit,
     onSearchChange: (String) -> Unit,
     onStartChapter: (ChapterItem, StartMode) -> Unit,
+    onOpenChapterAnalysis: (String) -> Unit,
     onGoToSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -88,7 +93,7 @@ fun HomeScreen(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Hero Header Card
+        // Hero Header Card with Custom SVG Logo
         item {
             Box(
                 modifier = Modifier
@@ -111,11 +116,34 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Axiom",
-                            style = MaterialTheme.typography.displaySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_axiom_logo),
+                                contentDescription = "Axiom Logo",
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                            Column {
+                                Text(
+                                    text = "Axiom",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                val greet = state.settings.userName.trim()
+                                if (greet.isNotEmpty()) {
+                                    Text(
+                                        text = "Hi, $greet",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AxiomCyan
+                                    )
+                                }
+                            }
+                        }
+
                         Surface(
                             onClick = onGoToSettings,
                             shape = RoundedCornerShape(999.dp),
@@ -134,7 +162,11 @@ fun HomeScreen(
                                         .background(if (state.isApiActive) AxiomCyan else if (state.loadedModelName != null) AxiomEmerald else AxiomAmber)
                                 )
                                 Text(
-                                    text = when { state.isApiActive -> "API Ready"; state.loadedModelName != null -> "Local AI"; else -> "Setup AI" },
+                                    text = when {
+                                        state.isApiActive -> "API Ready"
+                                        state.loadedModelName != null -> "Local AI"
+                                        else -> "Setup AI"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -142,10 +174,10 @@ fun HomeScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     Text(
-                        text = "${state.chapters.size} chapters ready · ${state.settings.zipSources.size} study ZIP(s) · ${state.ragChunkCount} RAG chunks",
+                        text = "${state.chapters.size} chapters · ${state.progressSnapshot.sessions.size} practice session(s) · ${state.ragChunkCount} RAG chunks",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -159,9 +191,7 @@ fun HomeScreen(
                 value = state.searchQuery,
                 onValueChange = onSearchChange,
                 placeholder = { Text("Search chapters or topics...") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null)
-                },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
                         IconButton(onClick = { onSearchChange("") }) {
@@ -192,20 +222,14 @@ fun HomeScreen(
                     items(subjects) { subject ->
                         val selected = state.selectedSubject == subject
                         val accent = if (subject == "All") AxiomIndigo else subjectAccentColor(subject)
-                        val count = if (subject == "All") {
-                            state.chapters.size
-                        } else {
-                            state.chapters.count { it.subject == subject }
-                        }
+                        val count = if (subject == "All") state.chapters.size
+                        else state.chapters.count { it.subject == subject }
 
                         Surface(
                             onClick = { onSelectSubject(subject) },
                             shape = RoundedCornerShape(16.dp),
                             color = if (selected) accent else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) accent else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-                            )
+                            border = BorderStroke(1.dp, if (selected) accent else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -255,7 +279,7 @@ fun HomeScreen(
             }
         }
 
-        // Chapter Cards
+        // Chapter Cards (with direct Analysis shortcut button!)
         if (filteredChapters.isEmpty()) {
             item {
                 Surface(
@@ -268,10 +292,7 @@ fun HomeScreen(
                         modifier = Modifier.padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(
-                            text = "No matching chapters",
-                            style = MaterialTheme.typography.titleMedium
-                        )
+                        Text("No matching chapters", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = "Try a different search or attach your study HTML ZIPs in Settings.",
@@ -283,9 +304,12 @@ fun HomeScreen(
             }
         } else {
             items(filteredChapters, key = { it.id }) { chapter ->
+                val attemptCount = state.progressSnapshot.attempts.count { it.chapterId == chapter.id }
                 ChapterCard(
                     chapter = chapter,
-                    onClick = { pendingChapter = chapter }
+                    attemptCount = attemptCount,
+                    onClick = { pendingChapter = chapter },
+                    onOpenAnalysis = { onOpenChapterAnalysis(chapter.id) }
                 )
             }
         }
@@ -306,7 +330,9 @@ fun HomeScreen(
 @Composable
 private fun ChapterCard(
     chapter: ChapterItem,
-    onClick: () -> Unit
+    attemptCount: Int,
+    onClick: () -> Unit,
+    onOpenAnalysis: () -> Unit
 ) {
     val accent = subjectAccentColor(chapter.subject)
     val icon: ImageVector = when {
@@ -325,41 +351,29 @@ private fun ChapterCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(46.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(accent.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(24.dp)
-                )
+                Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
             }
 
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = chapter.subject,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = accent
-                    )
+                    Text(chapter.subject, style = MaterialTheme.typography.labelMedium, color = accent)
                     chapter.lastMode?.let { mode ->
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
+                        Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                             Text(
                                 text = mode.badgeLabel,
                                 style = MaterialTheme.typography.labelMedium,
@@ -369,9 +383,7 @@ private fun ChapterCard(
                         }
                     }
                 }
-
-                Spacer(Modifier.height(4.dp))
-
+                Spacer(Modifier.height(3.dp))
                 Text(
                     text = chapter.title,
                     style = MaterialTheme.typography.titleMedium,
@@ -379,11 +391,9 @@ private fun ChapterCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-
-                Spacer(Modifier.height(3.dp))
-
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = chapter.subtitle,
+                    text = if (attemptCount > 0) "$attemptCount Q analyzed · ${chapter.subtitle}" else chapter.subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -391,7 +401,14 @@ private fun ChapterCard(
                 )
             }
 
-            Spacer(Modifier.width(8.dp))
+            // Direct Chapter Analysis Shortcut Button
+            IconButton(onClick = onOpenAnalysis) {
+                Icon(
+                    imageVector = Icons.Rounded.BarChart,
+                    contentDescription = "Open chapter analysis",
+                    tint = if (attemptCount > 0) AxiomCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,

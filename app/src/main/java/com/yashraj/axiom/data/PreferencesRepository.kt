@@ -17,6 +17,7 @@ private val Context.axiomDataStore by preferencesDataStore(name = "axiom_setting
 class PreferencesRepository(private val context: Context) {
 
     private object Keys {
+        val USER_NAME = stringPreferencesKey("user_name")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val SHOW_STARTERS = booleanPreferencesKey("show_starter_chapters")
         val MODEL_FOLDER_URI = stringPreferencesKey("model_folder_uri")
@@ -33,12 +34,16 @@ class PreferencesRepository(private val context: Context) {
         val CHAPTER_MODES_JSON = stringPreferencesKey("chapter_modes_json")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val API_MODEL_ID = stringPreferencesKey("api_model_id")
+        val FALLBACK_API_MODEL_ID = stringPreferencesKey("fallback_api_model_id")
         val PREFER_API_ONLINE = booleanPreferencesKey("prefer_api_online")
         val AI_RESPONSE_MODE = stringPreferencesKey("ai_response_mode")
+        val UNLOAD_WEBVIEW_LOCAL_AI = booleanPreferencesKey("unload_webview_local_ai")
+        val SIMULATE_API_503 = booleanPreferencesKey("simulate_api_503")
     }
 
     val settingsFlow: Flow<AppSettings> = context.axiomDataStore.data.map { prefs ->
         AppSettings(
+            userName = prefs[Keys.USER_NAME] ?: "",
             themeMode = AppThemeMode.fromId(prefs[Keys.THEME_MODE]),
             showStarterChapters = prefs[Keys.SHOW_STARTERS] ?: true,
             modelFolderUri = prefs[Keys.MODEL_FOLDER_URI],
@@ -50,14 +55,21 @@ class PreferencesRepository(private val context: Context) {
             nThreads = prefs[Keys.N_THREADS] ?: 4,
             nCtx = prefs[Keys.N_CTX] ?: 2048,
             temperature = prefs[Keys.TEMPERATURE] ?: 0.45f,
-            maxTokens = prefs[Keys.MAX_TOKENS] ?: 512,
-            ragTopK = prefs[Keys.RAG_TOP_K] ?: 4,
+            maxTokens = prefs[Keys.MAX_TOKENS] ?: 384,
+            ragTopK = prefs[Keys.RAG_TOP_K] ?: 2,
             chapterLastModes = decodeStringMap(prefs[Keys.CHAPTER_MODES_JSON]),
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             apiModelId = prefs[Keys.API_MODEL_ID]?.ifBlank { "gemma-4-31b-it" } ?: "gemma-4-31b-it",
+            fallbackApiModelId = prefs[Keys.FALLBACK_API_MODEL_ID]?.ifBlank { "gemma-3-27b-it" } ?: "gemma-3-27b-it",
             preferApiWhenOnline = prefs[Keys.PREFER_API_ONLINE] ?: true,
-            aiResponseMode = AiResponseMode.fromId(prefs[Keys.AI_RESPONSE_MODE])
+            aiResponseMode = AiResponseMode.fromId(prefs[Keys.AI_RESPONSE_MODE]),
+            unloadWebViewForLocalAi = prefs[Keys.UNLOAD_WEBVIEW_LOCAL_AI] ?: true,
+            simulateApi503 = prefs[Keys.SIMULATE_API_503] ?: false
         )
+    }
+
+    suspend fun updateUserName(name: String) {
+        context.axiomDataStore.edit { it[Keys.USER_NAME] = name.trim() }
     }
 
     suspend fun updateThemeMode(mode: AppThemeMode) {
@@ -68,14 +80,24 @@ class PreferencesRepository(private val context: Context) {
         context.axiomDataStore.edit { it[Keys.SHOW_STARTERS] = show }
     }
 
+    suspend fun updateUnloadWebViewForLocalAi(enabled: Boolean) {
+        context.axiomDataStore.edit { it[Keys.UNLOAD_WEBVIEW_LOCAL_AI] = enabled }
+    }
+
+    suspend fun updateSimulateApi503(enabled: Boolean) {
+        context.axiomDataStore.edit { it[Keys.SIMULATE_API_503] = enabled }
+    }
+
     suspend fun updateApiConfig(
         apiKey: String? = null,
         modelId: String? = null,
+        fallbackModelId: String? = null,
         preferApiWhenOnline: Boolean? = null
     ) {
         context.axiomDataStore.edit { prefs ->
             apiKey?.let { prefs[Keys.GEMINI_API_KEY] = it.trim() }
             modelId?.let { prefs[Keys.API_MODEL_ID] = it.trim().ifBlank { "gemma-4-31b-it" } }
+            fallbackModelId?.let { prefs[Keys.FALLBACK_API_MODEL_ID] = it.trim().ifBlank { "gemma-3-27b-it" } }
             preferApiWhenOnline?.let { prefs[Keys.PREFER_API_ONLINE] = it }
         }
     }
@@ -105,15 +127,11 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun saveZipSources(sources: List<ZipSource>) {
-        context.axiomDataStore.edit {
-            it[Keys.ZIP_SOURCES_JSON] = encodeZipSources(sources)
-        }
+        context.axiomDataStore.edit { it[Keys.ZIP_SOURCES_JSON] = encodeZipSources(sources) }
     }
 
     suspend fun saveRagSources(sources: List<RagSource>) {
-        context.axiomDataStore.edit {
-            it[Keys.RAG_SOURCES_JSON] = encodeRagSources(sources)
-        }
+        context.axiomDataStore.edit { it[Keys.RAG_SOURCES_JSON] = encodeRagSources(sources) }
     }
 
     suspend fun updateInferenceParams(
