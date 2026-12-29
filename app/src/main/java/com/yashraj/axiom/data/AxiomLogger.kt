@@ -27,8 +27,7 @@ data class AxiomLogEntry(
     fun formatForCopy(): String = buildString {
         append("[$timestamp] [${level.shortTag}/$tag] $message")
         if (!details.isNullOrBlank()) {
-            append("
-  ").append(details)
+            append("\n  ").append(details)
         }
     }
 }

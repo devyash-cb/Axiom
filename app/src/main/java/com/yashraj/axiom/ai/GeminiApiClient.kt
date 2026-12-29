@@ -137,10 +137,7 @@ class GeminiApiClient(private val context: Context) {
             val combinedText = buildString {
                 if (systemInstruction.isNotBlank()) {
                     append(systemInstruction)
-                    append("
-
-User Question:
-")
+                    append("\n\nUser Question:\n")
                 }
                 append(userPrompt)
             }

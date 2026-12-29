@@ -630,10 +630,7 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
             val out = StringBuilder()
             val res = runCatching {
                 llamaEngine.generateStream(
-                    prompt = "<|im_start|>user
-Say hello in 5 words.<|im_end|>
-<|im_start|>assistant
-",
+                    prompt = "<|im_start|>user\nSay hello in 5 words.<|im_end|>\n<|im_start|>assistant\n",
                     nCtx = 512,
                     nThreads = settings.nThreads.coerceAtMost(4),
                     maxTokens = 24,
@@ -862,9 +859,7 @@ Say hello in 5 words.<|im_end|>
                             val followUp = ChatMessage(
                                 id = UUID.randomUUID().toString(),
                                 isUser = false,
-                                content = "That response was fast — here is a thorough explanation:
-
-${thoroughRes.first}",
+                                content = "That response was fast — here is a thorough explanation:\n\n${thoroughRes.first}",
                                 ragHits = ragHits,
                                 isStreaming = false,
                                 modeBadge = "Thorough",
@@ -1007,12 +1002,7 @@ ${thoroughRes.first}",
         }
 
         // Compact ChatML prompt & mobile-safe n_ctx / thread cap to eliminate 5-min stalls
-        val chatMlPrompt = "<|im_start|>system
-$sysPrompt<|im_end|>
-<|im_start|>user
-$userQuestion<|im_end|>
-<|im_start|>assistant
-"
+        val chatMlPrompt = "<|im_start|>system\n$sysPrompt<|im_end|>\n<|im_start|>user\n$userQuestion<|im_end|>\n<|im_start|>assistant\n"
         val localCtx = if (depthMode == AiResponseMode.FAST) minOf(settings.nCtx, 1024) else settings.nCtx
         val localMaxTok = if (depthMode == AiResponseMode.FAST) 160 else settings.maxTokens
         val safeThreads = settings.nThreads.coerceIn(1, 6)
@@ -1102,12 +1092,7 @@ $userQuestion<|im_end|>
             return Triple(res.text, "API · ${res.modelUsed}", note)
         }
         if (!llamaEngine.isModelLoaded) return null
-        val chatMlPrompt = "<|im_start|>system
-$sysPrompt<|im_end|>
-<|im_start|>user
-$userQuestion<|im_end|>
-<|im_start|>assistant
-"
+        val chatMlPrompt = "<|im_start|>system\n$sysPrompt<|im_end|>\n<|im_start|>user\n$userQuestion<|im_end|>\n<|im_start|>assistant\n"
         val sb = StringBuilder()
         runCatching {
             llamaEngine.generateStream(
@@ -1145,23 +1130,19 @@ $userQuestion<|im_end|>
                 append("Explain deeply and clearly step-by-step with intuition, key formulas, and JEE traps. ")
             }
             if (session != null) {
-                append("
-Context: Subject=${session.chapter.subject}; Chapter=${session.chapter.title}")
+                append("\nContext: Subject=${session.chapter.subject}; Chapter=${session.chapter.title}")
                 if (pageMeta.topic.isNotBlank()) append("; Topic=${pageMeta.topic}")
                 if (pageMeta.subtopic.isNotBlank()) append("; Subtopic=${pageMeta.subtopic}")
                 append(".")
             }
             if (circled != null && circled.extractedText.isNotBlank()) {
-                append("
-Circled excerpt: ")
+                append("\nCircled excerpt: ")
                 append(circled.extractedText.take(450))
             }
             if (ragHits.isNotEmpty()) {
-                append("
-Targeted RAG:")
+                append("\nTargeted RAG:")
                 ragHits.forEachIndexed { idx, hit ->
-                    append("
-[${idx + 1}] ${hit.snippet.take(360)}")
+                    append("\n[${idx + 1}] ${hit.snippet.take(360)}")
                 }
             }
         }

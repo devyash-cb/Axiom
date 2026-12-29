@@ -116,8 +116,7 @@ fun DevLogOverlay(
                         )
                     }
                     IconButton(onClick = {
-                        val allText = filtered.reversed().joinToString("
-") { it.formatForCopy() }
+                        val allText = filtered.reversed().joinToString("\n") { it.formatForCopy() }
                         copyToClipboard(context, "Axiom Logs", allText.ifBlank { "(empty)" })
                     }) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy all logs", tint = AxiomCyan)
