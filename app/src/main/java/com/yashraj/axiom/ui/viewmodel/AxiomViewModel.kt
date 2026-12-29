@@ -642,7 +642,7 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
             val dt = System.currentTimeMillis() - t0
             res.fold(
                 onSuccess = {
-                    val summary = "OK in ${dt}ms (threads=${settings.nThreads.coerceAtMost(4)}): "${out.toString().trim()}""
+                    val summary = "OK in ${dt}ms (threads=${settings.nThreads.coerceAtMost(4)}): \"${out.toString().trim()}\""
                     AxiomLogger.v("DevPing", summary)
                     _uiState.update { it.copy(isDevPingRunning = false, devPingResult = summary) }
                 },
