@@ -4,12 +4,27 @@ project(axiom_llama LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Never let Android Debug builds compile llama.cpp/ggml at -O0 (causes 0.1 tok/s!)
+set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+set(CMAKE_C_FLAGS_DEBUG "-O3 -DNDEBUG" CACHE STRING "" FORCE)
+set(CMAKE_CXX_FLAGS_DEBUG "-O3 -DNDEBUG" CACHE STRING "" FORCE)
+set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG" CACHE STRING "" FORCE)
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG" CACHE STRING "" FORCE)
+
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    add_compile_options(-O3 -DNDEBUG -march=armv8.2-a+dotprod+fp16)
+    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
+else()
+    add_compile_options(-O3 -DNDEBUG)
+endif()
+
 add_library(axiom_llama SHARED llama_jni.cpp)
 
 find_library(log-lib log)
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/CMakeLists.txt")
-    message(STATUS "Axiom: Building with native llama.cpp engine")
+    message(STATUS "Axiom: Building optimized native llama.cpp engine (${ANDROID_ABI})")
+    set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
     set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
     set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
     set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)

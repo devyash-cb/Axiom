@@ -29,9 +29,14 @@ android {
 
         externalNativeBuild {
             cmake {
-                cppFlags += listOf("-std=c++17", "-O3", "-fexceptions", "-frtti")
+                // Force -O3 + ARMv8.2-A dotprod/fp16 SIMD on BOTH C and C++ (ggml quant kernels are pure C!)
+                cFlags += listOf("-O3", "-DNDEBUG", "-march=armv8.2-a+dotprod+fp16")
+                cppFlags += listOf("-std=c++17", "-O3", "-DNDEBUG", "-march=armv8.2-a+dotprod+fp16", "-fexceptions", "-frtti")
                 arguments += listOf(
+                    "-DCMAKE_BUILD_TYPE=Release",
                     "-DANDROID_STL=c++_shared",
+                    "-DGGML_NATIVE=OFF",
+                    "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16",
                     "-DGGML_OPENMP=OFF",
                     "-DLLAMA_CURL=OFF",
                     "-DLLAMA_BUILD_TESTS=OFF",
