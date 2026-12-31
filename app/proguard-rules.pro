@@ -1,2 +1,3 @@
 -keep class com.yashraj.axiom.ai.LlamaEngine { *; }
 -keep class com.yashraj.axiom.ai.TokenCallback { *; }
+-keep class com.k2fsa.sherpa.onnx.** { *; }

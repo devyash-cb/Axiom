@@ -84,6 +84,7 @@ fun AxiomApp(viewModel: AxiomViewModel) {
                 ReaderScreen(
                     session = activeSession,
                     state = state,
+                    kokoroTtsEngine = viewModel.kokoroTtsEngine,
                     interceptRequest = viewModel::interceptWebRequest,
                     onLoadChapterProgress = viewModel::loadRawChapterProgress,
                     onSaveChapterProgress = viewModel::onHtmlSaveChapterProgress,
@@ -92,6 +93,7 @@ fun AxiomApp(viewModel: AxiomViewModel) {
                     onEndPracticeSession = viewModel::onEndPracticeSession,
                     onUpdatePageMetadata = viewModel::updatePageMetadata,
                     onSelectResponseMode = viewModel::setAiResponseMode,
+                    onSelectTargetModel = viewModel::setAiTargetModel,
                     onSetCircledSelection = viewModel::setCircledSelection,
                     onSendAiPrompt = viewModel::sendAiPrompt,
                     onStopGeneration = viewModel::stopGeneration,
@@ -136,6 +138,7 @@ fun AxiomApp(viewModel: AxiomViewModel) {
                                 onRescanModels = viewModel::rescanModelFolder,
                                 onSelectModel = viewModel::selectAndLoadModel,
                                 onUnloadModel = viewModel::unloadModel,
+                                onUpdateSubjectAdapter = viewModel::updateSubjectAdapterConfig,
                                 onAddRagFile = viewModel::addRagFile,
                                 onAddRagFolder = viewModel::addRagFolder,
                                 onRemoveRagSource = viewModel::removeRagSource,
@@ -145,7 +148,11 @@ fun AxiomApp(viewModel: AxiomViewModel) {
                                 onUpdateParams = viewModel::updateInferenceParams,
                                 onToggleUnloadWebView = viewModel::setUnloadWebViewForLocalAi,
                                 onSetTheme = viewModel::setThemeMode,
-                                onToggleStarters = viewModel::setShowStarterChapters
+                                onToggleStarters = viewModel::setShowStarterChapters,
+                                onImportKokoroModelFolder = viewModel::importKokoroModelFolder,
+                                onRemoveKokoroModel = viewModel::removeKokoroModel,
+                                onUpdateKokoroDefaults = viewModel::updateKokoroDefaults,
+                                onTestKokoroVoice = viewModel::testKokoroVoice
                             )
                             3 -> if (isDev) {
                                 DevScreen(

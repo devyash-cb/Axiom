@@ -30,8 +30,8 @@ class ApiHttpException(
 
 /**
  * Lightweight zero-dependency REST client for Google AI Studio.
- * Handles HTTP 503/429 gracefully by failing over immediately from primary (e.g., gemma-4-31b-it)
- * to fallback (e.g., gemma-3-27b-it) without burning extra RPM/RPD on an overloaded model.
+ * Supports direct model calls (31B or 26B) as well as automatic 503/429 failover,
+ * multi-turn history, and unrestricted output tokens.
  */
 class GeminiApiClient(private val context: Context) {
 
@@ -44,11 +44,27 @@ class GeminiApiClient(private val context: Context) {
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
+    suspend fun generateDirect(
+        apiKey: String,
+        modelId: String,
+        systemInstruction: String,
+        historyTurns: List<PromptTurn>,
+        userPrompt: String,
+        imagePngBytes: ByteArray?,
+        maxOutputTokens: Int,
+        temperature: Float
+    ): Result<ApiResponse> = withContext(Dispatchers.IO) {
+        val cleanModel = modelId.trim().removePrefix("models/").ifBlank { "gemma-4-31b-it" }
+        callSingleModel(apiKey, cleanModel, systemInstruction, historyTurns, userPrompt, imagePngBytes, maxOutputTokens, temperature)
+            .map { text -> ApiResponse(text = text, modelUsed = cleanModel, didFallback = false) }
+    }
+
     suspend fun generateWithFallback(
         apiKey: String,
         primaryModelId: String,
         fallbackModelId: String,
         systemInstruction: String,
+        historyTurns: List<PromptTurn>,
         userPrompt: String,
         imagePngBytes: ByteArray?,
         maxOutputTokens: Int,
@@ -56,13 +72,13 @@ class GeminiApiClient(private val context: Context) {
         simulatePrimary503: Boolean = false
     ): Result<ApiResponse> = withContext(Dispatchers.IO) {
         val primary = primaryModelId.trim().removePrefix("models/").ifBlank { "gemma-4-31b-it" }
-        val secondary = fallbackModelId.trim().removePrefix("models/").ifBlank { "gemma-3-27b-it" }
+        val secondary = fallbackModelId.trim().removePrefix("models/").ifBlank { "gemma-4-26b-a4b-it" }
 
         val firstAttempt = if (simulatePrimary503) {
-            AxiomLogger.w("GeminiAPI", "Dev Simulate 503 active on $primary -> triggering immediate failover to $secondary")
+            AxiomLogger.w("GeminiAPI", "Dev Simulate 503 active on $primary -> immediate failover to $secondary")
             Result.failure(ApiHttpException(503, primary, "Simulated 503 UNAVAILABLE (High Demand)"))
         } else {
-            callSingleModel(apiKey, primary, systemInstruction, userPrompt, imagePngBytes, maxOutputTokens, temperature)
+            callSingleModel(apiKey, primary, systemInstruction, historyTurns, userPrompt, imagePngBytes, maxOutputTokens, temperature)
         }
 
         if (firstAttempt.isSuccess) {
@@ -84,7 +100,7 @@ class GeminiApiClient(private val context: Context) {
         AxiomLogger.w("GeminiAPI", "Failing over immediately: $reason -> switching to $secondary")
 
         val secondAttempt = callSingleModel(
-            apiKey, secondary, systemInstruction, userPrompt, imagePngBytes, maxOutputTokens, temperature
+            apiKey, secondary, systemInstruction, historyTurns, userPrompt, imagePngBytes, maxOutputTokens, temperature
         )
 
         secondAttempt.fold(
@@ -113,6 +129,7 @@ class GeminiApiClient(private val context: Context) {
         apiKey: String,
         modelId: String,
         systemInstruction: String,
+        historyTurns: List<PromptTurn>,
         userPrompt: String,
         imagePngBytes: ByteArray?,
         maxOutputTokens: Int,
@@ -125,25 +142,43 @@ class GeminiApiClient(private val context: Context) {
         val t0 = System.currentTimeMillis()
 
         return runCatching {
-            AxiomLogger.v("GeminiAPI", "POST $modelId (maxOut=$maxOutputTokens, img=${imagePngBytes != null})")
+            AxiomLogger.v(
+                "GeminiAPI",
+                "POST $modelId (history=${historyTurns.size}, maxOut=${if (maxOutputTokens <= 0) "UNRESTRICTED" else maxOutputTokens}, img=${imagePngBytes != null})"
+            )
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15_000
-                readTimeout = 75_000
+                readTimeout = 90_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
 
-            val combinedText = buildString {
-                if (systemInstruction.isNotBlank()) {
-                    append(systemInstruction)
-                    append("\n\nUser Question:\n")
+            val contents = JSONArray()
+            if (historyTurns.isNotEmpty()) {
+                historyTurns.forEachIndexed { idx, turn ->
+                    val role = if (turn.role == "assistant") "model" else "user"
+                    val txt = if (idx == 0 && role == "user" && systemInstruction.isNotBlank()) {
+                        "$systemInstruction\n\n${turn.content}"
+                    } else {
+                        turn.content
+                    }
+                    contents.put(
+                        JSONObject()
+                            .put("role", role)
+                            .put("parts", JSONArray().put(JSONObject().put("text", txt)))
+                    )
                 }
-                append(userPrompt)
+            }
+
+            val finalUserText = if (historyTurns.isEmpty() && systemInstruction.isNotBlank()) {
+                "$systemInstruction\n\nUser Question:\n$userPrompt"
+            } else {
+                userPrompt
             }
 
             val parts = JSONArray().apply {
-                put(JSONObject().put("text", combinedText))
+                put(JSONObject().put("text", finalUserText))
                 if (imagePngBytes != null && imagePngBytes.isNotEmpty()) {
                     val b64 = Base64.encodeToString(imagePngBytes, Base64.NO_WRAP)
                     put(
@@ -156,22 +191,17 @@ class GeminiApiClient(private val context: Context) {
                     )
                 }
             }
+            contents.put(JSONObject().put("role", "user").put("parts", parts))
+
+            val genConfig = JSONObject().put("temperature", temperature.toDouble())
+            // Only set maxOutputTokens when explicitly capped (> 0); otherwise leave unrestricted
+            if (maxOutputTokens > 0) {
+                genConfig.put("maxOutputTokens", maxOutputTokens)
+            }
 
             val payload = JSONObject().apply {
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("role", "user")
-                            .put("parts", parts)
-                    )
-                )
-                put(
-                    "generationConfig",
-                    JSONObject()
-                        .put("temperature", temperature.toDouble())
-                        .put("maxOutputTokens", maxOutputTokens)
-                )
+                put("contents", contents)
+                put("generationConfig", genConfig)
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->

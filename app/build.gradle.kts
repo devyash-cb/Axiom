@@ -1,11 +1,49 @@
+import java.net.HttpURLConnection
+import java.net.URL
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = (project.findProperty("versionName") as String?) ?: "1.2.0"
-val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 3
+val appVersionName = (project.findProperty("versionName") as String?) ?: "1.4.0"
+val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 5
+
+// Auto-fetch official sherpa-onnx Android AAR (Kokoro ONNX TTS runtime) if missing
+val sherpaAarVersion = "1.12.21"
+val sherpaAarFile = file("libs/sherpa-onnx-$sherpaAarVersion.aar")
+if (!sherpaAarFile.exists() || sherpaAarFile.length() < 100_000L) {
+    sherpaAarFile.parentFile.mkdirs()
+    val aarUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaAarVersion/sherpa-onnx-$sherpaAarVersion.aar"
+    println("Axiom: Downloading sherpa-onnx Android AAR from $aarUrl ...")
+    var currentUrl = aarUrl
+    var redirects = 0
+    while (redirects < 6) {
+        val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 30_000
+            readTimeout = 120_000
+            setRequestProperty("User-Agent", "Axiom-Gradle-Build")
+        }
+        val code = conn.responseCode
+        if (code in 300..399) {
+            currentUrl = conn.getHeaderField("Location") ?: error("Redirect without Location header")
+            conn.disconnect()
+            redirects++
+        } else if (code == 200) {
+            conn.inputStream.use { input ->
+                sherpaAarFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            conn.disconnect()
+            println("Axiom: Downloaded sherpa-onnx AAR (${sherpaAarFile.length()} bytes)")
+            break
+        } else {
+            conn.disconnect()
+            error("Failed downloading sherpa-onnx AAR: HTTP $code from $currentUrl")
+        }
+    }
+}
 
 android {
     namespace = "com.yashraj.axiom"
@@ -30,8 +68,8 @@ android {
         externalNativeBuild {
             cmake {
                 // Force -O3 + ARMv8.2-A dotprod/fp16 SIMD on BOTH C and C++ (ggml quant kernels are pure C!)
-                cFlags += listOf("-O3", "-DNDEBUG", "-march=armv8.2-a+dotprod+fp16")
-                cppFlags += listOf("-std=c++17", "-O3", "-DNDEBUG", "-march=armv8.2-a+dotprod+fp16", "-fexceptions", "-frtti")
+                cFlags += listOf("-O3", "-DNDEBUG", "-ffast-math", "-funroll-loops", "-march=armv8.2-a+dotprod+fp16")
+                cppFlags += listOf("-std=c++17", "-O3", "-DNDEBUG", "-ffast-math", "-funroll-loops", "-march=armv8.2-a+dotprod+fp16", "-fexceptions", "-frtti")
                 arguments += listOf(
                     "-DCMAKE_BUILD_TYPE=Release",
                     "-DANDROID_STL=c++_shared",
@@ -88,6 +126,9 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            pickFirsts += listOf("**/libc++_shared.so")
+        }
     }
 }
 
@@ -112,6 +153,9 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.webkit:webkit:1.12.1")
+
+    // On-device Kokoro ONNX TTS runtime (sherpa-onnx)
+    implementation(files("libs/sherpa-onnx-$sherpaAarVersion.aar"))
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

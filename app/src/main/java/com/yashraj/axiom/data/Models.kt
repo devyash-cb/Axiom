@@ -35,12 +35,42 @@ enum class AiResponseMode(
     val label: String,
     val subtitle: String
 ) {
-    FAST("fast", "Fast", "Ultra-quick concise answer"),
-    THOROUGH("thorough", "Thorough", "Deep step-by-step JEE breakdown"),
+    FAST("fast", "Fast", "Ultra-quick concise answer (fast.md RAG)"),
+    THOROUGH("thorough", "Thorough", "Deep step-by-step JEE breakdown (depth.md RAG)"),
     AUTO("auto", "Auto", "Instant fast reply, then thorough follow-up in background");
 
     companion object {
         fun fromId(id: String?): AiResponseMode = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+enum class AiTargetModel(
+    val id: String,
+    val shortLabel: String,
+    val description: String
+) {
+    AUTO("auto", "Auto", "Hybrid: Online + 503 failover + Offline"),
+    OFFLINE("offline", "Offline", "On-device GGUF (Qwen3-1.7B + Subject SVD)"),
+    ONLINE_PRIMARY("online_primary", "31B Cloud", "Force Primary Online Model (Gemma 4 31B)"),
+    ONLINE_FALLBACK("online_fallback", "26B Cloud", "Force Fast Online Model (Gemma 4 26B MoE)");
+
+    companion object {
+        fun fromId(id: String?): AiTargetModel = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+enum class SubjectAdapterMode(
+    val id: String,
+    val label: String
+) {
+    AUTO("auto", "Auto (By Chapter)"),
+    CHEMISTRY("chemistry", "Chemistry"),
+    PHYSICS("physics", "Physics"),
+    MATHEMATICS("mathematics", "Mathematics"),
+    NONE("none", "Base Only");
+
+    companion object {
+        fun fromId(id: String?): SubjectAdapterMode = entries.firstOrNull { it.id == id } ?: AUTO
     }
 }
 
@@ -68,6 +98,12 @@ data class RagSource(
     val isFolder: Boolean = false
 )
 
+data class ChapterRagDocument(
+    val tier: String, // "fast", "depth", "general"
+    val sourceName: String,
+    val markdownContent: String
+)
+
 data class ChapterItem(
     val id: String,
     val subject: String,
@@ -76,7 +112,13 @@ data class ChapterItem(
     val zipSourceId: String?,
     val entryPath: String,
     val sourceLabel: String,
-    val lastMode: StartMode? = null
+    val lastMode: StartMode? = null,
+    val branch: String = "",
+    val ragFastPaths: List<String> = emptyList(),
+    val ragDepthPaths: List<String> = emptyList(),
+    val ragExtraPaths: List<String> = emptyList(),
+    val sqliteDbPath: String? = null,
+    val questionsPath: String? = null
 )
 
 data class ModelFileEntry(
@@ -104,7 +146,9 @@ data class RagChunk(
 data class RagHit(
     val sourceName: String,
     val snippet: String,
-    val score: Double
+    val score: Double,
+    val tier: String = "general",
+    val headingPath: String = ""
 )
 
 data class PageMetadata(
@@ -173,7 +217,7 @@ data class QuestionAttemptRecord(
     val idealTimeSec: Int = 60,
     val answerTimeMs: Long = 0L,
     val afterAnswerTimeMs: Long = 0L,
-    val status: String = "unattempted", // correct, incorrect, skipped, unattempted
+    val status: String = "unattempted",
     val timestampMs: Long = System.currentTimeMillis()
 ) {
     val answerSec: Double get() = answerTimeMs / 1000.0
@@ -225,6 +269,21 @@ data class PracticeSessionRecord(
     val attempts: List<QuestionAttemptRecord>
 )
 
+
+data class KokoroModelEntry(
+    val id: String,
+    val displayName: String,
+    val dirPath: String,
+    val modelFile: String,
+    val sizeBytes: Long
+) {
+    val sizeFormatted: String
+        get() {
+            val mb = sizeBytes / (1024.0 * 1024.0)
+            return String.format("%.1f MB", mb)
+        }
+}
+
 data class AppSettings(
     val userName: String = "",
     val themeMode: AppThemeMode = AppThemeMode.DARK,
@@ -233,21 +292,36 @@ data class AppSettings(
     val modelFolderPath: String? = null,
     val selectedModelPath: String? = null,
     val selectedModelName: String? = null,
+    // Subject SVD / LoRA GGUF adapters for Qwen3-1.7B
+    val subjectAdapterMode: SubjectAdapterMode = SubjectAdapterMode.AUTO,
+    val chemistryAdapterPath: String? = null,
+    val physicsAdapterPath: String? = null,
+    val mathsAdapterPath: String? = null,
+    val adapterScale: Float = 1.0f,
     val zipSources: List<ZipSource> = emptyList(),
     val ragSources: List<RagSource> = emptyList(),
-    val nThreads: Int = 4,
-    val nCtx: Int = 2048,
+    // 0 = Auto big.LITTLE core detection
+    val nThreads: Int = 0,
+    // Default 8K input+RAG context window
+    val nCtx: Int = 8192,
     val temperature: Float = 0.45f,
-    val maxTokens: Int = 384,
-    val ragTopK: Int = 2,
+    // 0 = Unrestricted output (stops naturally on EOS)
+    val maxTokens: Int = 0,
+    val ragTopK: Int = 4,
     val chapterLastModes: Map<String, String> = emptyMap(),
     val geminiApiKey: String = "",
     val apiModelId: String = "gemma-4-31b-it",
-    val fallbackApiModelId: String = "gemma-3-27b-it",
+    val fallbackApiModelId: String = "gemma-4-26b-a4b-it",
     val preferApiWhenOnline: Boolean = true,
     val aiResponseMode: AiResponseMode = AiResponseMode.AUTO,
+    val aiTargetModel: AiTargetModel = AiTargetModel.AUTO,
     val unloadWebViewForLocalAi: Boolean = true,
-    val simulateApi503: Boolean = false
+    val simulateApi503: Boolean = false,
+    // Dynamic Kokoro ONNX TTS models & defaults
+    val kokoroModels: List<KokoroModelEntry> = emptyList(),
+    val defaultKokoroModelId: String? = null,
+    val defaultKokoroVoice: String = "af_heart",
+    val defaultKokoroSpeed: Float = 1.0f
 ) {
     val isDevMode: Boolean
         get() = userName.trim().equals("devyash", ignoreCase = true)

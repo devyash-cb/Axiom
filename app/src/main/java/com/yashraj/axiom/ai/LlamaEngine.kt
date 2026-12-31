@@ -20,8 +20,18 @@ sealed class LlamaStreamEvent {
     data class Token(val text: String) : LlamaStreamEvent()
 }
 
+data class PromptTurn(
+    val role: String, // "system", "user", "assistant"
+    val content: String
+)
+
 /**
- * Thread-safe Kotlin bridge over native llama.cpp JNI (zero-copy mmap from device storage).
+ * Thread-safe Kotlin bridge over native llama.cpp JNI:
+ * - Zero-copy mmap GGUF loading
+ * - Auto big.LITTLE CPU core detection & optimal decode/prefill split
+ * - 8K+ context with Q8_0 KV cache & prefix reuse
+ * - Native GGUF chat template formatting (Qwen3 / Qwen2.5 / Gemma / Llama)
+ * - Hot-swappable Subject SVD/LoRA GGUF adapters
  */
 class LlamaEngine {
 
@@ -32,6 +42,10 @@ class LlamaEngine {
     var loadedModelPath: String? = null
         private set
 
+    @Volatile
+    var activeAdapterPath: String? = null
+        private set
+
     init {
         nativeLibraryReady = runCatching {
             System.loadLibrary("axiom_llama")
@@ -40,7 +54,8 @@ class LlamaEngine {
                 initError = "libaxiom_llama.so loaded, but AXIOM_HAS_LLAMA was false at compile time."
                 AxiomLogger.w("LlamaEngine", initError!!)
             } else {
-                AxiomLogger.v("LlamaEngine", "Native llama.cpp JNI engine ready.")
+                val topo = runCatching { nativeGetCpuTopologySummary() }.getOrDefault("Unknown CPU")
+                AxiomLogger.v("LlamaEngine", "Native llama.cpp JNI ready · $topo")
             }
             compiled
         }.getOrElse { err ->
@@ -55,6 +70,16 @@ class LlamaEngine {
 
     val isModelLoaded: Boolean
         get() = loadedModelPath != null
+
+    fun cpuTopologySummary(): String {
+        if (!nativeLibraryReady) return "Native engine unavailable"
+        return runCatching { nativeGetCpuTopologySummary() }.getOrDefault("Unknown CPU")
+    }
+
+    fun recommendedDecodeThreads(): Int {
+        if (!nativeLibraryReady) return 2
+        return runCatching { nativeGetRecommendedDecodeThreads() }.getOrDefault(2).coerceIn(1, 6)
+    }
 
     fun lastError(): String {
         if (!nativeLibraryReady) return initError ?: "Native engine unavailable."
@@ -79,13 +104,43 @@ class LlamaEngine {
         val dt = System.currentTimeMillis() - t0
         if (ok) {
             loadedModelPath = modelPath
+            activeAdapterPath = null
             AxiomLogger.v("LlamaEngine", "Loaded ${file.name} in ${dt}ms")
             Result.success(Unit)
         } else {
             loadedModelPath = null
+            activeAdapterPath = null
             val nativeErr = lastError().ifBlank { "llama.cpp failed to load ${file.name}." }
             AxiomLogger.e("LlamaEngine", "Model load failed in ${dt}ms", nativeErr)
             Result.failure(IllegalStateException(nativeErr))
+        }
+    }
+
+    suspend fun setSubjectAdapter(adapterPath: String?, scale: Float = 1.0f): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!nativeLibraryReady || loadedModelPath == null) {
+            return@withContext Result.failure(IllegalStateException("Load the base GGUF model first."))
+        }
+        if (adapterPath.isNullOrBlank()) {
+            nativeClearSubjectAdapter()
+            activeAdapterPath = null
+            AxiomLogger.v("LlamaEngine", "Cleared active subject adapter (using base model).")
+            return@withContext Result.success(Unit)
+        }
+        val file = File(adapterPath)
+        if (!file.exists() || !file.canRead()) {
+            val msg = "Cannot read subject adapter at $adapterPath"
+            AxiomLogger.w("LlamaEngine", msg)
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        val ok = nativeSetSubjectAdapter(adapterPath, scale.coerceIn(0.1f, 2.0f))
+        if (ok) {
+            activeAdapterPath = adapterPath
+            AxiomLogger.v("LlamaEngine", "Applied subject adapter ${file.name} (scale=$scale)")
+            Result.success(Unit)
+        } else {
+            val err = lastError().ifBlank { "Failed to apply subject adapter ${file.name}" }
+            AxiomLogger.e("LlamaEngine", err)
+            Result.failure(IllegalStateException(err))
         }
     }
 
@@ -94,7 +149,8 @@ class LlamaEngine {
             nativeUnloadModel()
         }
         loadedModelPath = null
-        AxiomLogger.v("LlamaEngine", "Unloaded GGUF model from memory.")
+        activeAdapterPath = null
+        AxiomLogger.v("LlamaEngine", "Unloaded GGUF model and adapters from memory.")
     }
 
     fun stopGeneration() {
@@ -104,12 +160,13 @@ class LlamaEngine {
         }
     }
 
-    fun generateStream(
-        prompt: String,
+    fun generateChatStream(
+        turns: List<PromptTurn>,
         nCtx: Int,
         nThreads: Int,
         maxTokens: Int,
-        temperature: Float
+        temperature: Float,
+        disableThinking: Boolean = false
     ): Flow<LlamaStreamEvent> = callbackFlow {
         if (!nativeLibraryReady || loadedModelPath == null) {
             val msg = "No on-device GGUF model is currently loaded."
@@ -118,11 +175,13 @@ class LlamaEngine {
             return@callbackFlow
         }
 
-        val effectiveThreads = nThreads.coerceIn(1, 8)
+        val roles = turns.map { it.role }.toTypedArray()
+        val contents = turns.map { it.content }.toTypedArray()
+        val totalChars = contents.sumOf { it.length }
         AxiomLogger.v(
             "LlamaEngine",
-            "Starting local generation",
-            "promptChars=${prompt.length}, nCtx=$nCtx, threads=$effectiveThreads, maxTokens=$maxTokens, temp=$temperature"
+            "Starting local chat generation",
+            "turns=${turns.size}, chars=$totalChars, nCtx=$nCtx, threads=${if (nThreads <= 0) "AUTO" else nThreads}, maxTokens=${if (maxTokens <= 0) "UNRESTRICTED" else maxTokens}, noThink=$disableThinking"
         )
 
         val pendingBytes = ByteArrayOutputStream()
@@ -146,7 +205,7 @@ class LlamaEngine {
             }
         }
 
-        val ok = nativeGenerate(prompt, nCtx, effectiveThreads, maxTokens, temperature, callback)
+        val ok = nativeGenerateChat(roles, contents, nCtx, nThreads, maxTokens, temperature, disableThinking, callback)
         if (pendingBytes.size() > 0) {
             trySend(LlamaStreamEvent.Token(String(pendingBytes.toByteArray(), Charsets.UTF_8)))
         }
@@ -172,9 +231,23 @@ class LlamaEngine {
 
     private external fun nativeIsCompiledWithLlama(): Boolean
     private external fun nativeGetLastError(): String
+    private external fun nativeGetCpuTopologySummary(): String
+    private external fun nativeGetRecommendedDecodeThreads(): Int
     private external fun nativeLoadModel(modelPath: String): Boolean
+    private external fun nativeSetSubjectAdapter(adapterPath: String, scale: Float): Boolean
+    private external fun nativeClearSubjectAdapter()
     private external fun nativeUnloadModel()
     private external fun nativeStopGeneration()
+    private external fun nativeGenerateChat(
+        roles: Array<String>,
+        contents: Array<String>,
+        nCtx: Int,
+        nThreads: Int,
+        maxTokens: Int,
+        temperature: Float,
+        disableThinking: Boolean,
+        callback: TokenCallback
+    ): Boolean
     private external fun nativeGenerate(
         prompt: String,
         nCtx: Int,

@@ -24,6 +24,11 @@ class PreferencesRepository(private val context: Context) {
         val MODEL_FOLDER_PATH = stringPreferencesKey("model_folder_path")
         val SELECTED_MODEL_PATH = stringPreferencesKey("selected_model_path")
         val SELECTED_MODEL_NAME = stringPreferencesKey("selected_model_name")
+        val SUBJECT_ADAPTER_MODE = stringPreferencesKey("subject_adapter_mode")
+        val CHEM_ADAPTER_PATH = stringPreferencesKey("chem_adapter_path")
+        val PHYS_ADAPTER_PATH = stringPreferencesKey("phys_adapter_path")
+        val MATH_ADAPTER_PATH = stringPreferencesKey("math_adapter_path")
+        val ADAPTER_SCALE = floatPreferencesKey("adapter_scale")
         val ZIP_SOURCES_JSON = stringPreferencesKey("zip_sources_json")
         val RAG_SOURCES_JSON = stringPreferencesKey("rag_sources_json")
         val N_THREADS = intPreferencesKey("n_threads")
@@ -37,11 +42,22 @@ class PreferencesRepository(private val context: Context) {
         val FALLBACK_API_MODEL_ID = stringPreferencesKey("fallback_api_model_id")
         val PREFER_API_ONLINE = booleanPreferencesKey("prefer_api_online")
         val AI_RESPONSE_MODE = stringPreferencesKey("ai_response_mode")
+        val AI_TARGET_MODEL = stringPreferencesKey("ai_target_model")
         val UNLOAD_WEBVIEW_LOCAL_AI = booleanPreferencesKey("unload_webview_local_ai")
         val SIMULATE_API_503 = booleanPreferencesKey("simulate_api_503")
+        val KOKORO_MODELS_JSON = stringPreferencesKey("kokoro_models_json")
+        val KOKORO_DEFAULT_MODEL = stringPreferencesKey("kokoro_default_model")
+        val KOKORO_DEFAULT_VOICE = stringPreferencesKey("kokoro_default_voice")
+        val KOKORO_DEFAULT_SPEED = floatPreferencesKey("kokoro_default_speed")
     }
 
     val settingsFlow: Flow<AppSettings> = context.axiomDataStore.data.map { prefs ->
+        val rawFallback = prefs[Keys.FALLBACK_API_MODEL_ID]
+        // Auto-migrate deprecated gemma-3-27b-it default to gemma-4-26b-a4b-it
+        val fallbackId = when {
+            rawFallback.isNullOrBlank() || rawFallback == "gemma-3-27b-it" -> "gemma-4-26b-a4b-it"
+            else -> rawFallback
+        }
         AppSettings(
             userName = prefs[Keys.USER_NAME] ?: "",
             themeMode = AppThemeMode.fromId(prefs[Keys.THEME_MODE]),
@@ -50,21 +66,31 @@ class PreferencesRepository(private val context: Context) {
             modelFolderPath = prefs[Keys.MODEL_FOLDER_PATH],
             selectedModelPath = prefs[Keys.SELECTED_MODEL_PATH],
             selectedModelName = prefs[Keys.SELECTED_MODEL_NAME],
+            subjectAdapterMode = SubjectAdapterMode.fromId(prefs[Keys.SUBJECT_ADAPTER_MODE]),
+            chemistryAdapterPath = prefs[Keys.CHEM_ADAPTER_PATH],
+            physicsAdapterPath = prefs[Keys.PHYS_ADAPTER_PATH],
+            mathsAdapterPath = prefs[Keys.MATH_ADAPTER_PATH],
+            adapterScale = prefs[Keys.ADAPTER_SCALE] ?: 1.0f,
             zipSources = decodeZipSources(prefs[Keys.ZIP_SOURCES_JSON]),
             ragSources = decodeRagSources(prefs[Keys.RAG_SOURCES_JSON]),
-            nThreads = prefs[Keys.N_THREADS] ?: 4,
-            nCtx = prefs[Keys.N_CTX] ?: 2048,
+            nThreads = prefs[Keys.N_THREADS] ?: 0,
+            nCtx = prefs[Keys.N_CTX] ?: 8192,
             temperature = prefs[Keys.TEMPERATURE] ?: 0.45f,
-            maxTokens = prefs[Keys.MAX_TOKENS] ?: 384,
-            ragTopK = prefs[Keys.RAG_TOP_K] ?: 2,
+            maxTokens = prefs[Keys.MAX_TOKENS] ?: 0,
+            ragTopK = prefs[Keys.RAG_TOP_K] ?: 4,
             chapterLastModes = decodeStringMap(prefs[Keys.CHAPTER_MODES_JSON]),
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             apiModelId = prefs[Keys.API_MODEL_ID]?.ifBlank { "gemma-4-31b-it" } ?: "gemma-4-31b-it",
-            fallbackApiModelId = prefs[Keys.FALLBACK_API_MODEL_ID]?.ifBlank { "gemma-3-27b-it" } ?: "gemma-3-27b-it",
+            fallbackApiModelId = fallbackId,
             preferApiWhenOnline = prefs[Keys.PREFER_API_ONLINE] ?: true,
             aiResponseMode = AiResponseMode.fromId(prefs[Keys.AI_RESPONSE_MODE]),
+            aiTargetModel = AiTargetModel.fromId(prefs[Keys.AI_TARGET_MODEL]),
             unloadWebViewForLocalAi = prefs[Keys.UNLOAD_WEBVIEW_LOCAL_AI] ?: true,
-            simulateApi503 = prefs[Keys.SIMULATE_API_503] ?: false
+            simulateApi503 = prefs[Keys.SIMULATE_API_503] ?: false,
+            kokoroModels = decodeKokoroModels(prefs[Keys.KOKORO_MODELS_JSON]),
+            defaultKokoroModelId = prefs[Keys.KOKORO_DEFAULT_MODEL],
+            defaultKokoroVoice = prefs[Keys.KOKORO_DEFAULT_VOICE]?.ifBlank { "af_heart" } ?: "af_heart",
+            defaultKokoroSpeed = prefs[Keys.KOKORO_DEFAULT_SPEED] ?: 1.0f
         )
     }
 
@@ -88,6 +114,28 @@ class PreferencesRepository(private val context: Context) {
         context.axiomDataStore.edit { it[Keys.SIMULATE_API_503] = enabled }
     }
 
+    suspend fun updateSubjectAdapterConfig(
+        mode: SubjectAdapterMode? = null,
+        chemistryPath: String? = null,
+        clearChemistry: Boolean = false,
+        physicsPath: String? = null,
+        clearPhysics: Boolean = false,
+        mathsPath: String? = null,
+        clearMaths: Boolean = false,
+        scale: Float? = null
+    ) {
+        context.axiomDataStore.edit { prefs ->
+            mode?.let { prefs[Keys.SUBJECT_ADAPTER_MODE] = it.id }
+            if (clearChemistry) prefs.remove(Keys.CHEM_ADAPTER_PATH)
+            else chemistryPath?.let { prefs[Keys.CHEM_ADAPTER_PATH] = it }
+            if (clearPhysics) prefs.remove(Keys.PHYS_ADAPTER_PATH)
+            else physicsPath?.let { prefs[Keys.PHYS_ADAPTER_PATH] = it }
+            if (clearMaths) prefs.remove(Keys.MATH_ADAPTER_PATH)
+            else mathsPath?.let { prefs[Keys.MATH_ADAPTER_PATH] = it }
+            scale?.let { prefs[Keys.ADAPTER_SCALE] = it.coerceIn(0.1f, 2.0f) }
+        }
+    }
+
     suspend fun updateApiConfig(
         apiKey: String? = null,
         modelId: String? = null,
@@ -97,13 +145,17 @@ class PreferencesRepository(private val context: Context) {
         context.axiomDataStore.edit { prefs ->
             apiKey?.let { prefs[Keys.GEMINI_API_KEY] = it.trim() }
             modelId?.let { prefs[Keys.API_MODEL_ID] = it.trim().ifBlank { "gemma-4-31b-it" } }
-            fallbackModelId?.let { prefs[Keys.FALLBACK_API_MODEL_ID] = it.trim().ifBlank { "gemma-3-27b-it" } }
+            fallbackModelId?.let { prefs[Keys.FALLBACK_API_MODEL_ID] = it.trim().ifBlank { "gemma-4-26b-a4b-it" } }
             preferApiWhenOnline?.let { prefs[Keys.PREFER_API_ONLINE] = it }
         }
     }
 
     suspend fun updateAiResponseMode(mode: AiResponseMode) {
         context.axiomDataStore.edit { it[Keys.AI_RESPONSE_MODE] = mode.id }
+    }
+
+    suspend fun updateAiTargetModel(target: AiTargetModel) {
+        context.axiomDataStore.edit { it[Keys.AI_TARGET_MODEL] = target.id }
     }
 
     suspend fun setModelFolder(uriString: String, resolvedPath: String?) {
@@ -233,6 +285,49 @@ class PreferencesRepository(private val context: Context) {
                 result[k] = obj.getString(k)
             }
             result
-        }.getOrDefault(emptyMap())
+        }.getOrDefault(emptyList<Pair<String, String>>().toMap())
+    }
+
+    suspend fun saveKokoroModels(models: List<KokoroModelEntry>) {
+        context.axiomDataStore.edit { it[Keys.KOKORO_MODELS_JSON] = encodeKokoroModels(models) }
+    }
+
+    suspend fun updateKokoroDefaults(modelId: String? = null, voice: String? = null, speed: Float? = null) {
+        context.axiomDataStore.edit { prefs ->
+            modelId?.let { prefs[Keys.KOKORO_DEFAULT_MODEL] = it }
+            voice?.let { prefs[Keys.KOKORO_DEFAULT_VOICE] = it.trim().ifBlank { "af_heart" } }
+            speed?.let { prefs[Keys.KOKORO_DEFAULT_SPEED] = it.coerceIn(0.5f, 2.5f) }
+        }
+    }
+
+    private fun encodeKokoroModels(list: List<KokoroModelEntry>): String {
+        val arr = JSONArray()
+        list.forEach { m ->
+            arr.put(JSONObject().apply {
+                put("id", m.id)
+                put("displayName", m.displayName)
+                put("dirPath", m.dirPath)
+                put("modelFile", m.modelFile)
+                put("sizeBytes", m.sizeBytes)
+            })
+        }
+        return arr.toString()
+    }
+
+    private fun decodeKokoroModels(raw: String?): List<KokoroModelEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val obj = arr.getJSONObject(i)
+                KokoroModelEntry(
+                    id = obj.getString("id"),
+                    displayName = obj.getString("displayName"),
+                    dirPath = obj.getString("dirPath"),
+                    modelFile = obj.getString("modelFile"),
+                    sizeBytes = obj.optLong("sizeBytes", 0L)
+                )
+            }
+        }.getOrDefault(emptyList())
     }
 }

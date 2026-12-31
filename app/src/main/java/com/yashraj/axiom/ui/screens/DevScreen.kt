@@ -87,7 +87,7 @@ fun DevScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Local Model & JNI Diagnostics", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Compiled with llama.cpp: ${state.isNativeLlamaAvailable}\nLoaded model: ${state.loadedModelName ?: "None"}\nSelected path: ${state.settings.selectedModelPath ?: "None"}\nThreads: ${state.settings.nThreads} · n_ctx: ${state.settings.nCtx}",
+                        text = "Compiled with llama.cpp: ${state.isNativeLlamaAvailable}\nCPU: ${state.cpuTopologySummary}\nLoaded model: ${state.loadedModelName ?: "None"}\nActive Subject Adapter: ${state.activeSubjectAdapterName ?: "None"}\nThreads: ${if (state.settings.nThreads <= 0) "AUTO" else state.settings.nThreads} · n_ctx: ${state.settings.nCtx} · max_tokens: ${if (state.settings.maxTokens <= 0) "UNRESTRICTED" else state.settings.maxTokens}",
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

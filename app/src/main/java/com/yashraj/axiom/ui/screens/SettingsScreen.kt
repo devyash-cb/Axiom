@@ -25,12 +25,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Visibility
@@ -67,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import com.yashraj.axiom.BuildConfig
 import com.yashraj.axiom.data.AiResponseMode
 import com.yashraj.axiom.data.AppThemeMode
+import com.yashraj.axiom.data.SubjectAdapterMode
 import com.yashraj.axiom.data.ModelFileEntry
 import com.yashraj.axiom.ui.theme.AxiomAmber
 import com.yashraj.axiom.ui.theme.AxiomCyan
@@ -86,6 +90,7 @@ fun SettingsScreen(
     onRescanModels: () -> Unit,
     onSelectModel: (ModelFileEntry) -> Unit,
     onUnloadModel: () -> Unit,
+    onUpdateSubjectAdapter: (SubjectAdapterMode?, String?, Boolean, String?, Boolean, String?, Boolean, Float?) -> Unit,
     onAddRagFile: (Uri) -> Unit,
     onAddRagFolder: (Uri) -> Unit,
     onRemoveRagSource: (String) -> Unit,
@@ -96,6 +101,10 @@ fun SettingsScreen(
     onToggleUnloadWebView: (Boolean) -> Unit,
     onSetTheme: (AppThemeMode) -> Unit,
     onToggleStarters: (Boolean) -> Unit,
+    onImportKokoroModelFolder: (Uri) -> Unit,
+    onRemoveKokoroModel: (String) -> Unit,
+    onUpdateKokoroDefaults: (String?, String?, Float?) -> Unit,
+    onTestKokoroVoice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -109,6 +118,8 @@ fun SettingsScreen(
     val modelFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) onSelectModelFolder(uri) }
     val ragFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) onAddRagFile(uri) }
     val ragFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) onAddRagFolder(uri) }
+    val kokoroFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) onImportKokoroModelFolder(uri) }
+    var kokoroVoiceInput by remember(state.settings.defaultKokoroVoice) { mutableStateOf(state.settings.defaultKokoroVoice) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -269,7 +280,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = fallbackModelInput,
                     onValueChange = { fallbackModelInput = it },
-                    label = { Text("503 Fallback Model (e.g. gemma-3-27b-it)") },
+                    label = { Text("503 Fallback Model (e.g. gemma-4-26b-a4b-it)") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -408,27 +419,162 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                Text("CPU Threads: ${state.settings.nThreads} (recommended: 4)", style = MaterialTheme.typography.labelLarge)
+                if (state.cpuTopologySummary.isNotBlank()) {
+                    Text(
+                        text = "CPU: ${state.cpuTopologySummary}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AxiomCyan
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+
+                val threadLabel = if (state.settings.nThreads <= 0) "Auto (Optimal Big Cores)" else "${state.settings.nThreads} threads"
+                Text("CPU Decode Threads: $threadLabel", style = MaterialTheme.typography.labelLarge)
                 Slider(
-                    value = state.settings.nThreads.toFloat(),
+                    value = state.settings.nThreads.coerceIn(0, 8).toFloat(),
                     onValueChange = { onUpdateParams(it.roundToInt(), null, null, null, null) },
-                    valueRange = 1f..6f,
-                    steps = 4
+                    valueRange = 0f..8f,
+                    steps = 7
                 )
 
-                Text("Context Window: ${state.settings.nCtx} tokens", style = MaterialTheme.typography.labelLarge)
+                Text("Context Window: ${state.settings.nCtx} tokens (8K+ input & RAG)", style = MaterialTheme.typography.labelLarge)
                 Slider(
-                    value = state.settings.nCtx.toFloat(),
-                    onValueChange = { onUpdateParams(null, (it / 512f).roundToInt() * 512, null, null, null) },
-                    valueRange = 1024f..4096f,
-                    steps = 5
+                    value = state.settings.nCtx.coerceIn(2048, 16384).toFloat(),
+                    onValueChange = { onUpdateParams(null, (it / 2048f).roundToInt() * 2048, null, null, null) },
+                    valueRange = 2048f..16384f,
+                    steps = 6
                 )
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Unrestricted Output Length", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = if (state.settings.maxTokens <= 0) "No token cap (stops naturally on EOS)" else "Capped at ${state.settings.maxTokens} tokens",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.maxTokens <= 0,
+                        onCheckedChange = { unrestricted ->
+                            onUpdateParams(null, null, null, if (unrestricted) 0 else 1024, null)
+                        }
+                    )
+                }
+
+                Spacer(Modifier.height(6.dp))
                 Text("Temperature: ${String.format("%.2f", state.settings.temperature)}", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     value = state.settings.temperature,
                     onValueChange = { onUpdateParams(null, null, it, null, null) },
                     valueRange = 0.1f..1.1f
+                )
+
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Subject SVD / LoRA Adapters (Qwen3-1.7B)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = AxiomViolet
+                )
+                Text(
+                    text = "Hot-swap subject adapter GGUFs on top of your base model without reloading.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SubjectAdapterMode.entries.forEach { m ->
+                        val active = state.settings.subjectAdapterMode == m
+                        Surface(
+                            onClick = { onUpdateSubjectAdapter(m, null, false, null, false, null, false, null) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) AxiomViolet else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = when (m) {
+                                    SubjectAdapterMode.AUTO -> "Auto"
+                                    SubjectAdapterMode.CHEMISTRY -> "Chem"
+                                    SubjectAdapterMode.PHYSICS -> "Phys"
+                                    SubjectAdapterMode.MATHEMATICS -> "Math"
+                                    SubjectAdapterMode.NONE -> "Base"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                val adapters = state.discoveredModels
+                listOf(
+                    Triple("Chemistry", state.settings.chemistryAdapterPath, 0),
+                    Triple("Physics", state.settings.physicsAdapterPath, 1),
+                    Triple("Mathematics", state.settings.mathsAdapterPath, 2)
+                ).forEach { (subj, currentPath, idx) ->
+                    val currentName = currentPath?.substringAfterLast('/') ?: "Not assigned"
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("$subj Adapter", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = currentName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (currentPath != null) AxiomEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (adapters.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val nextIdx = (adapters.indexOfFirst { it.absolutePath == currentPath } + 1) % adapters.size
+                                    val picked = adapters[nextIdx].absolutePath
+                                    when (idx) {
+                                        0 -> onUpdateSubjectAdapter(null, picked, false, null, false, null, false, null)
+                                        1 -> onUpdateSubjectAdapter(null, null, false, picked, false, null, false, null)
+                                        else -> onUpdateSubjectAdapter(null, null, false, null, false, picked, false, null)
+                                    }
+                                }
+                            ) {
+                                Text("Cycle GGUF")
+                            }
+                        }
+                        if (currentPath != null) {
+                            IconButton(
+                                onClick = {
+                                    when (idx) {
+                                        0 -> onUpdateSubjectAdapter(null, null, true, null, false, null, false, null)
+                                        1 -> onUpdateSubjectAdapter(null, null, false, null, true, null, false, null)
+                                        else -> onUpdateSubjectAdapter(null, null, false, null, false, null, true, null)
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear $subj adapter")
+                            }
+                        }
+                    }
+                }
+
+                Text("Adapter Scale: ${String.format("%.2f", state.settings.adapterScale)}", style = MaterialTheme.typography.labelMedium)
+                Slider(
+                    value = state.settings.adapterScale,
+                    onValueChange = { onUpdateSubjectAdapter(null, null, false, null, false, null, false, it) },
+                    valueRange = 0.2f..1.5f
                 )
             }
         }
@@ -551,6 +697,148 @@ fun SettingsScreen(
                     onValueChange = { onUpdateParams(null, null, null, null, it.roundToInt()) },
                     valueRange = 1f..4f,
                     steps = 2
+                )
+            }
+        }
+
+        // 5b. Kokoro Dynamic TTS (On-Device ONNX Speech)
+        item {
+            SettingsSectionCard(
+                title = "Kokoro Dynamic TTS (On-Device)",
+                subtitle = "Import extracted Kokoro ONNX folders so HTML pages can switch models, voices & speed live mid-speech",
+                icon = Icons.Rounded.RecordVoiceOver,
+                accent = AxiomCyan
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { kokoroFolderPicker.launch(null) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = AxiomCyan)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import Kokoro Folder")
+                    }
+                    FilledTonalButton(onClick = onTestKokoroVoice) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Test")
+                    }
+                }
+
+                if (state.settings.kokoroModels.isEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "No Kokoro model imported yet (using Android TTS fallback). Extract kokoro-int8-multi-lang-v1_0.tar.bz2 and select the folder containing model.int8.onnx, voices.bin, tokens.txt & espeak-ng-data.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Spacer(Modifier.height(10.dp))
+                    state.settings.kokoroModels.forEach { model ->
+                        val isSelected = state.settings.defaultKokoroModelId == model.id ||
+                            (state.settings.defaultKokoroModelId.isNullOrBlank() && state.settings.kokoroModels.first().id == model.id)
+                        Surface(
+                            onClick = { onUpdateKokoroDefaults(model.id, null, null) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) AxiomCyan.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = if (isSelected) BorderStroke(1.dp, AxiomCyan) else null,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = model.displayName,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${model.modelFile} · ${model.sizeFormatted}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = "Default", tint = AxiomCyan, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { onRemoveKokoroModel(model.id) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Remove", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("Quick Default Voice (HTML pages can override live)", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(6.dp))
+                val quickVoices = listOf("af_heart", "af_bella", "am_adam", "bf_emma", "hf_alpha", "hm_omega")
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    quickVoices.take(3).forEach { v ->
+                        val active = state.settings.defaultKokoroVoice.equals(v, ignoreCase = true)
+                        Surface(
+                            onClick = {
+                                kokoroVoiceInput = v
+                                onUpdateKokoroDefaults(null, v, null)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) AxiomCyan else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                Text(v, style = MaterialTheme.typography.labelMedium, color = if (active) Color.White else MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    quickVoices.drop(3).forEach { v ->
+                        val active = state.settings.defaultKokoroVoice.equals(v, ignoreCase = true)
+                        Surface(
+                            onClick = {
+                                kokoroVoiceInput = v
+                                onUpdateKokoroDefaults(null, v, null)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) AxiomCyan else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                Text(v, style = MaterialTheme.typography.labelMedium, color = if (active) Color.White else MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = kokoroVoiceInput,
+                        onValueChange = { kokoroVoiceInput = it },
+                        label = { Text("Custom Voice ID (0–53 or name)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(onClick = { onUpdateKokoroDefaults(null, kokoroVoiceInput, null) }) {
+                        Text("Apply")
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Default Speech Speed: ${String.format("%.2fx", state.settings.defaultKokoroSpeed)}",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Slider(
+                    value = state.settings.defaultKokoroSpeed,
+                    onValueChange = { onUpdateKokoroDefaults(null, null, it) },
+                    valueRange = 0.6f..1.8f
                 )
             }
         }

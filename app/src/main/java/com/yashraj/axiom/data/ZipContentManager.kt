@@ -66,6 +66,79 @@ class ZipContentManager(private val context: Context) {
     }
 
     /**
+     * Reads chapter-bundled Markdown RAG files using metadata.json fast/depth paths (falling back to rag/*.md).
+     */
+    fun extractChapterMarkdownRagDocuments(
+        chapter: ChapterItem,
+        zipSources: List<ZipSource>
+    ): List<ChapterRagDocument> {
+        val zipId = chapter.zipSourceId ?: return emptyList()
+        val source = zipSources.firstOrNull { it.id == zipId } ?: return emptyList()
+        val entries = listZipEntries(source)
+        if (entries.isEmpty()) return emptyList()
+
+        val baseDir = chapter.entryPath.substringBeforeLast('/', "").let {
+            if (it.isEmpty()) "" else "$it/"
+        }
+
+        val docs = mutableListOf<ChapterRagDocument>()
+        val loadedEntries = mutableSetOf<String>()
+
+        fun loadByRelPath(relPath: String, tier: String) {
+            val clean = relPath.trimStart('/')
+            val match = entries.firstOrNull { e ->
+                val n = e.trimStart('/')
+                n.equals(clean, ignoreCase = true) ||
+                    n.equals(baseDir + clean, ignoreCase = true)
+            } ?: return
+            if (!loadedEntries.add(match.lowercase())) return
+            val bytes = readZipEntry(source, match) ?: return
+            if (bytes.size > 4 * 1024 * 1024) return
+            val text = String(bytes, Charsets.UTF_8).trim()
+            if (text.isNotEmpty()) {
+                docs += ChapterRagDocument(
+                    tier = tier,
+                    sourceName = match.substringAfterLast('/'),
+                    markdownContent = text
+                )
+            }
+        }
+
+        // 1. Honor explicit metadata.json paths first
+        chapter.ragFastPaths.forEach { loadByRelPath(it, "fast") }
+        chapter.ragDepthPaths.forEach { loadByRelPath(it, "depth") }
+        chapter.ragExtraPaths.forEach { loadByRelPath(it, "general") }
+
+        // 2. Auto-discover any Markdown/text files inside rag/ not already listed
+        val ragEntries = entries.filter { raw ->
+            val name = raw.trimStart('/')
+            if (!name.startsWith(baseDir, ignoreCase = true)) return@filter false
+            val rel = name.substring(baseDir.length).lowercase()
+            rel.startsWith("rag/") && (rel.endsWith(".md") || rel.endsWith(".markdown") || rel.endsWith(".txt"))
+        }
+        for (entry in ragEntries.take(30)) {
+            if (!loadedEntries.add(entry.lowercase())) continue
+            val bytes = readZipEntry(source, entry) ?: continue
+            if (bytes.size > 4 * 1024 * 1024) continue
+            val text = String(bytes, Charsets.UTF_8).trim()
+            if (text.isNotEmpty()) {
+                val lower = entry.lowercase()
+                val tier = when {
+                    "fast" in lower || "quick" in lower -> "fast"
+                    "depth" in lower || "thorough" in lower || "deep" in lower -> "depth"
+                    else -> "general"
+                }
+                docs += ChapterRagDocument(
+                    tier = tier,
+                    sourceName = entry.substringAfterLast('/'),
+                    markdownContent = text
+                )
+            }
+        }
+        return docs
+    }
+
+    /**
      * Reads chapter-bundled RAG files inside rag/ and questions/metadata.json from the chapter's ZIP.
      */
     fun extractChapterRagDocuments(
@@ -109,7 +182,20 @@ class ZipContentManager(private val context: Context) {
         val entries = listZipEntries(source)
         if (entries.isEmpty()) return emptyList()
 
-        // 1. Prefer manifest.json if present
+        // 1. Prefer root metadata.json (v1.3.0 standard) if present
+        val metaEntry = entries.firstOrNull {
+            val clean = it.trimStart('/')
+            clean.equals("metadata.json", ignoreCase = true)
+        }
+        if (metaEntry != null) {
+            val metaBytes = readZipEntry(source, metaEntry)
+            if (metaBytes != null) {
+                val parsed = parseChapterMetadataJson(source, String(metaBytes, Charsets.UTF_8), entries)
+                if (parsed != null) return listOf(parsed)
+            }
+        }
+
+        // 1b. Fallback to manifest.json if present
         val manifestEntry = entries.firstOrNull {
             it.equals("manifest.json", ignoreCase = true) || it.endsWith("/manifest.json", ignoreCase = true)
         }
@@ -184,6 +270,74 @@ class ZipContentManager(private val context: Context) {
             )
         }
     }
+
+    private fun parseChapterMetadataJson(
+        source: ZipSource,
+        jsonText: String,
+        entries: List<String>
+    ): ChapterItem? = runCatching {
+        val obj = JSONObject(jsonText)
+        val chapterId = obj.optString("chapter_id", obj.optString("id", ""))
+            .ifBlank { "${source.id}::root" }
+        val chapterName = obj.optString("chapter_name", obj.optString("title", ""))
+            .ifBlank { prettifyName(source.displayName.substringBeforeLast('.')) }
+        val subject = obj.optString("subject", "")
+            .ifBlank { inferSubjectFromName(source.displayName) }
+        val branch = obj.optString("branch", "")
+        val subtitle = obj.optString("subtitle", obj.optString("description", ""))
+            .ifBlank {
+                if (branch.isNotBlank()) "$subject ($branch) · ${source.displayName}"
+                else "Modular Chapter Archive (${source.displayName})"
+            }
+
+        // Resolve index HTML path from metadata (index_path / index_html / entry_path / entry)
+        val rawIndex = obj.optString("index_path",
+            obj.optString("index_html",
+                obj.optString("entry_path",
+                    obj.optString("entry", "index.html")
+                )
+            )
+        ).trimStart('/').ifBlank { "index.html" }
+
+        val resolvedEntry = entries.firstOrNull {
+            it.trimStart('/').equals(rawIndex, ignoreCase = true)
+        }?.trimStart('/') ?: rawIndex
+
+        fun readPathList(parent: JSONObject?, key: String): List<String> {
+            if (parent == null || !parent.has(key)) return emptyList()
+            val v = parent.opt(key) ?: return emptyList()
+            return when (v) {
+                is String -> if (v.isNotBlank()) listOf(v.trim()) else emptyList()
+                is org.json.JSONArray -> (0 until v.length()).mapNotNull { i ->
+                    v.optString(i).takeIf { it.isNotBlank() }
+                }
+                else -> emptyList()
+            }
+        }
+
+        val ragObj = obj.optJSONObject("rag")
+        val ragFast = (readPathList(ragObj, "fast") + readPathList(obj, "rag_fast_path") + readPathList(obj, "rag_fast")).distinct()
+        val ragDepth = (readPathList(ragObj, "depth") + readPathList(obj, "rag_depth_path") + readPathList(obj, "rag_depth")).distinct()
+        val ragExtra = (readPathList(ragObj, "extra") + readPathList(ragObj, "general") + readPathList(obj, "rag_paths")).distinct()
+        val sqliteDb = (ragObj?.optString("sqlite_db", "") ?: "").ifBlank { obj.optString("sqlite_db", "") }.takeIf { it.isNotBlank() }
+        val questionsPath = obj.optString("questions_path", obj.optString("questions_dir", "")).takeIf { it.isNotBlank() }
+
+        ChapterItem(
+            id = chapterId,
+            subject = subject,
+            title = chapterName,
+            subtitle = subtitle,
+            zipSourceId = source.id,
+            entryPath = resolvedEntry,
+            sourceLabel = source.displayName,
+            branch = branch,
+            ragFastPaths = ragFast,
+            ragDepthPaths = ragDepth,
+            ragExtraPaths = ragExtra,
+            sqliteDbPath = sqliteDb,
+            questionsPath = questionsPath
+        )
+    }.getOrNull()
 
     private fun parseManifest(source: ZipSource, jsonText: String): List<ChapterItem> {
         return runCatching {

@@ -33,6 +33,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.yashraj.axiom.ai.KokoroTtsEngine
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.yashraj.axiom.data.AiChatSession
 import com.yashraj.axiom.data.AiResponseMode
+import com.yashraj.axiom.data.AiTargetModel
 import com.yashraj.axiom.data.AxiomLogger
 import com.yashraj.axiom.data.CircledSelection
 import com.yashraj.axiom.ui.components.AiAssistantSheet
@@ -65,6 +71,7 @@ import kotlin.math.roundToInt
 fun ReaderScreen(
     session: ActiveSession,
     state: AxiomUiState,
+    kokoroTtsEngine: KokoroTtsEngine,
     interceptRequest: (Uri) -> WebResourceResponse?,
     onLoadChapterProgress: (String) -> String,
     onSaveChapterProgress: (String, String) -> Unit,
@@ -73,6 +80,7 @@ fun ReaderScreen(
     onEndPracticeSession: (String, String?) -> Unit,
     onUpdatePageMetadata: (String, String) -> Unit,
     onSelectResponseMode: (AiResponseMode) -> Unit,
+    onSelectTargetModel: (AiTargetModel) -> Unit,
     onSetCircledSelection: (CircledSelection?) -> Unit,
     onSendAiPrompt: (String) -> Unit,
     onStopGeneration: () -> Unit,
@@ -90,8 +98,45 @@ fun ReaderScreen(
     var wasUnloadedForAi by remember { mutableStateOf(false) }
 
     val accent = subjectAccentColor(session.chapter.subject)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun pauseTtsForAppEvent(reason: String) {
+        kokoroTtsEngine.pauseForApp(reason)
+        val escapedReason = JSONObject.quote(reason)
+        webViewRef?.post {
+            webViewRef?.evaluateJavascript(
+                "try { if (window.onAxiomTtsAppPause) window.onAxiomTtsAppPause($escapedReason); } catch(e){}",
+                null
+            )
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, kokoroTtsEngine) {
+        kokoroTtsEngine.setEventListener { eventJson ->
+            val escaped = JSONObject.quote(eventJson)
+            webViewRef?.post {
+                webViewRef?.evaluateJavascript(
+                    "try { if (window.onAxiomTtsCueEvent) window.onAxiomTtsCueEvent($escaped); } catch(e){}",
+                    null
+                )
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                pauseTtsForAppEvent("background")
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            kokoroTtsEngine.setEventListener(null)
+            kokoroTtsEngine.stop()
+        }
+    }
 
     fun flushAndExit() {
+        pauseTtsForAppEvent("back")
+        kokoroTtsEngine.stop()
         val wv = webViewRef
         if (wv != null) {
             val flushJs = """
@@ -121,6 +166,7 @@ fun ReaderScreen(
     BackHandler { flushAndExit() }
 
     fun pauseAndCacheWebViewForAi(wv: WebView?, onReady: () -> Unit) {
+        pauseTtsForAppEvent("ai_open")
         if (wv == null) {
             onReady()
             return
@@ -296,8 +342,58 @@ fun ReaderScreen(
                                 fun updatePageMetadata(topic: String, subtopic: String) {
                                     onUpdatePageMetadata(topic, subtopic)
                                 }
+
+                                @JavascriptInterface
+                                fun onContextChanged(contextJson: String) {
+                                    runCatching {
+                                        val obj = JSONObject(contextJson)
+                                        onUpdatePageMetadata(
+                                            obj.optString("topic", ""),
+                                            obj.optString("subtopic", "")
+                                        )
+                                    }
+                                }
                             },
                             "AxiomBridge"
+                        )
+
+                        addJavascriptInterface(
+                            object {
+                                @JavascriptInterface
+                                fun speak(cueId: String, text: String, configJson: String?) {
+                                    kokoroTtsEngine.speak(cueId, text, configJson)
+                                }
+
+                                @JavascriptInterface
+                                fun updateConfig(configJson: String?) {
+                                    kokoroTtsEngine.updateConfig(configJson)
+                                }
+
+                                @JavascriptInterface
+                                fun pause() {
+                                    kokoroTtsEngine.pause()
+                                }
+
+                                @JavascriptInterface
+                                fun resume() {
+                                    kokoroTtsEngine.resume()
+                                }
+
+                                @JavascriptInterface
+                                fun stop() {
+                                    kokoroTtsEngine.stop()
+                                }
+
+                                @JavascriptInterface
+                                fun listModels(): String = kokoroTtsEngine.listModelsJson()
+
+                                @JavascriptInterface
+                                fun listVoices(modelId: String?): String = kokoroTtsEngine.listVoicesJson(modelId)
+
+                                @JavascriptInterface
+                                fun getState(): String = kokoroTtsEngine.getStateJson()
+                            },
+                            "AxiomTts"
                         )
 
                         webChromeClient = object : WebChromeClient() {
@@ -409,7 +505,10 @@ fun ReaderScreen(
                         showAiModal = true
                     }
                 },
-                onLongClick = { isCircleMode = true }
+                onLongClick = {
+                    pauseTtsForAppEvent("ai_open")
+                    isCircleMode = true
+                }
             )
         }
 
@@ -479,6 +578,9 @@ fun ReaderScreen(
                 isApiActive = state.isApiActive,
                 ragChunkCount = state.ragChunkCount,
                 responseMode = state.settings.aiResponseMode,
+                targetModel = state.settings.aiTargetModel,
+                primaryCloudModelName = state.settings.apiModelId,
+                fallbackCloudModelName = state.settings.fallbackApiModelId,
                 circledSelection = state.circledSelection,
                 messages = state.chatMessages,
                 pastSessions = state.aiSessions,
@@ -486,6 +588,7 @@ fun ReaderScreen(
                 generationStage = state.generationStage,
                 generationProgressPct = state.generationProgressPct,
                 onSelectResponseMode = onSelectResponseMode,
+                onSelectTargetModel = onSelectTargetModel,
                 onClearCircledSelection = { onSetCircledSelection(null) },
                 onSendPrompt = onSendAiPrompt,
                 onStopGeneration = onStopGeneration,

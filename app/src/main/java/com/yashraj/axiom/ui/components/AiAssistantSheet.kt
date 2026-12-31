@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yashraj.axiom.data.AiChatSession
 import com.yashraj.axiom.data.AiResponseMode
+import com.yashraj.axiom.data.AiTargetModel
 import com.yashraj.axiom.data.ChatMessage
 import com.yashraj.axiom.data.CircledSelection
 import com.yashraj.axiom.data.PageMetadata
@@ -85,6 +86,9 @@ fun AiAssistantSheet(
     isApiActive: Boolean,
     ragChunkCount: Int,
     responseMode: AiResponseMode,
+    targetModel: AiTargetModel,
+    primaryCloudModelName: String,
+    fallbackCloudModelName: String,
     circledSelection: CircledSelection?,
     messages: List<ChatMessage>,
     pastSessions: List<AiChatSession>,
@@ -92,6 +96,7 @@ fun AiAssistantSheet(
     generationStage: String?,
     generationProgressPct: Int,
     onSelectResponseMode: (AiResponseMode) -> Unit,
+    onSelectTargetModel: (AiTargetModel) -> Unit,
     onClearCircledSelection: () -> Unit,
     onSendPrompt: (String) -> Unit,
     onStopGeneration: () -> Unit,
@@ -376,6 +381,48 @@ fun AiAssistantSheet(
                 }
 
                 Spacer(Modifier.height(8.dp))
+
+                // Model Target Selector Bar (Offline / 31B Cloud / 26B Cloud / Auto)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AiTargetModel.entries.forEach { target ->
+                        val selected = target == targetModel
+                        val label = when (target) {
+                            AiTargetModel.AUTO -> "Auto"
+                            AiTargetModel.OFFLINE -> "Offline"
+                            AiTargetModel.ONLINE_PRIMARY -> primaryCloudModelName.substringAfterLast('/').removeSuffix("-it").replace("gemma-", "G")
+                            AiTargetModel.ONLINE_FALLBACK -> fallbackCloudModelName.substringAfterLast('/').removeSuffix("-it").replace("gemma-", "G")
+                        }
+                        Surface(
+                            onClick = { onSelectTargetModel(target) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) AxiomIndigo else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) AxiomIndigo else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
 
                 // Input Row
                 Row(
