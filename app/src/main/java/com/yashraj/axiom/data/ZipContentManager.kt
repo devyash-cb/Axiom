@@ -66,7 +66,7 @@ class ZipContentManager(private val context: Context) {
     }
 
     /**
-     * Reads chapter-bundled Markdown RAG files using metadata.json fast/depth paths (falling back to rag/*.md).
+     * Reads chapter-bundled Markdown RAG files using metadata.json fast/depth paths (falling back to markdown files in rag/).
      */
     fun extractChapterMarkdownRagDocuments(
         chapter: ChapterItem,

@@ -82,4 +82,26 @@ object StoragePathResolver {
         walk(root, 0)
         return found.sortedBy { it.name.lowercase() }
     }
+
+    fun queryDisplayName(context: Context, uri: Uri): String? {
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) return cursor.getString(idx)
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
+
+    fun resolveFileUriToPath(context: Context, uri: Uri): String? {
+        return resolveDocumentUriToPath(context, uri)
+    }
 }

@@ -176,7 +176,7 @@ namespace {
         // Quantized Q8_0 KV cache halves RAM bandwidth & footprint at 8K context
         cparams.type_k = GGML_TYPE_Q8_0;
         cparams.type_v = GGML_TYPE_Q8_0;
-        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+        cparams.flash_attn = true;
 
         g_ctx = llama_init_from_model(g_model, cparams);
         if (g_ctx == nullptr) {
@@ -520,13 +520,12 @@ static jboolean runNativeGeneration(
         --commonPrefix;
     }
 
-    llama_memory_t mem = llama_get_memory(g_ctx);
     if (commonPrefix == 0) {
-        llama_memory_clear(mem, true);
+        llama_kv_cache_clear(g_ctx);
     } else {
-        bool okRm = llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(commonPrefix), -1);
+        bool okRm = llama_kv_cache_seq_rm(g_ctx, 0, static_cast<llama_pos>(commonPrefix), -1);
         if (!okRm) {
-            llama_memory_clear(mem, true);
+            llama_kv_cache_clear(g_ctx);
             commonPrefix = 0;
         }
     }
@@ -543,7 +542,7 @@ static jboolean runNativeGeneration(
         llama_batch batch = llama_batch_get_one(promptTokens.data() + i, chunk);
         int rc = llama_decode(g_ctx, batch);
         if (rc != 0) {
-            llama_memory_clear(mem, true);
+            llama_kv_cache_clear(g_ctx);
             g_cached_tokens.clear();
             setLastError("llama_decode failed during prefill (rc=" + std::to_string(rc) + ").");
             return JNI_FALSE;

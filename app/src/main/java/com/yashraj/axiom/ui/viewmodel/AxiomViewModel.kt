@@ -27,6 +27,7 @@ import com.yashraj.axiom.data.PageMetadata
 import com.yashraj.axiom.data.PracticeSessionRecord
 import com.yashraj.axiom.data.PreferencesRepository
 import com.yashraj.axiom.data.ProgressRepository
+import com.yashraj.axiom.data.ProgressStoreSnapshot
 import com.yashraj.axiom.data.QuestionAttemptRecord
 import com.yashraj.axiom.data.RagHit
 import com.yashraj.axiom.data.RagSource
@@ -84,6 +85,10 @@ data class AxiomUiState(
     val selectedAnalysisChapterId: String? = null,
     val isDevPingRunning: Boolean = false,
     val devPingResult: String? = null,
+    val hasAllFilesAccess: Boolean = false,
+    val progressSnapshot: ProgressStoreSnapshot = ProgressStoreSnapshot(),
+    val analysisChapterFilterId: String? = null,
+    val lastRagPromptPreview: String = "",
     val snackbarMessage: String? = null
 )
 
@@ -101,7 +106,8 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(
         AxiomUiState(
             isNativeLlamaAvailable = llamaEngine.isNativeEngineAvailable,
-            cpuTopologySummary = llamaEngine.cpuTopologySummary()
+            cpuTopologySummary = llamaEngine.cpuTopologySummary(),
+            hasAllFilesAccess = StoragePathResolver.hasAllFilesAccess()
         )
     )
     val uiState: StateFlow<AxiomUiState> = _uiState.asStateFlow()
@@ -199,7 +205,7 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAnalysisChapterFilter(chapterId: String?) {
-        _uiState.update { it.copy(selectedAnalysisChapterId = chapterId) }
+        _uiState.update { it.copy(selectedAnalysisChapterId = chapterId, analysisChapterFilterId = chapterId) }
     }
 
     fun clearSnackbar() {
@@ -334,14 +340,14 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
     // ---- HTML Shell Progress & Practice Session Bridge ----
 
     fun loadRawChapterProgress(chapterId: String): String =
-        progressRepo.loadRawChapterProgress(chapterId)
+        progressRepo.getRawChapterPayload(chapterId)
 
     fun onHtmlSaveChapterProgress(chapterId: String, payloadJson: String) {
         val active = _uiState.value.activeSession?.chapter
         val title = active?.title ?: chapterId
         val subject = active?.subject ?: "General"
         viewModelScope.launch {
-            progressRepo.saveRawChapterProgress(chapterId, title, subject, payloadJson)
+            progressRepo.saveChapterProgressFromBridge(chapterId, title, subject, payloadJson)
             refreshAnalyticsState()
         }
     }
@@ -439,10 +445,14 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshAnalyticsState() {
-        val sessions = progressRepo.loadAllSessions()
-        val attempts = progressRepo.loadAllAttempts()
+        progressRepo.load()
+        val snap = progressRepo.snapshot.value
         _uiState.update {
-            it.copy(practiceSessions = sessions, allQuestionAttempts = attempts)
+            it.copy(
+                progressSnapshot = snap,
+                practiceSessions = snap.sessions,
+                allQuestionAttempts = snap.attempts
+            )
         }
     }
 
@@ -766,7 +776,8 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
     // ---- AI Sessions Persistence ----
 
     private suspend fun refreshAiSessionsState() {
-        val list = aiSessionRepo.loadAllSessions()
+        aiSessionRepo.load()
+        val list = aiSessionRepo.sessions.value
         _uiState.update { it.copy(aiSessions = list) }
     }
 
@@ -815,7 +826,8 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             aiSessionRepo.upsertSession(record)
-            val list = aiSessionRepo.loadAllSessions()
+            aiSessionRepo.load()
+            val list = aiSessionRepo.sessions.value
             _uiState.update { it.copy(activeAiSessionId = sessionId, aiSessions = list) }
         }
     }
@@ -1387,6 +1399,25 @@ class AxiomViewModel(application: Application) : AndroidViewModel(application) {
             text = "Hello! Axiom dynamic Kokoro speech is ready for your JEE study session.",
             configJson = cfg
         )
+    }
+
+
+    fun refreshRuntimeStatus() {
+        _uiState.update {
+            it.copy(
+                hasAllFilesAccess = StoragePathResolver.hasAllFilesAccess(),
+                isNativeLlamaAvailable = llamaEngine.isNativeEngineAvailable,
+                cpuTopologySummary = llamaEngine.cpuTopologySummary()
+            )
+        }
+        val folderPath = _uiState.value.settings.modelFolderPath
+        if (!folderPath.isNullOrBlank() && StoragePathResolver.hasAllFilesAccess()) {
+            rescanModelFolder()
+        }
+    }
+
+    private fun showSnackbar(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
     }
 
     override fun onCleared() {
