@@ -68,8 +68,8 @@ android {
         externalNativeBuild {
             cmake {
                 // Force -O3 + ARMv8.2-A dotprod/fp16 SIMD on BOTH C and C++ (ggml quant kernels are pure C!)
-                cFlags += listOf("-O3", "-DNDEBUG", "-ffast-math", "-funroll-loops", "-march=armv8.2-a+dotprod+fp16")
-                cppFlags += listOf("-std=c++17", "-O3", "-DNDEBUG", "-ffast-math", "-funroll-loops", "-march=armv8.2-a+dotprod+fp16", "-fexceptions", "-frtti")
+                cFlags += listOf("-O3", "-DNDEBUG", "-fno-finite-math-only", "-funroll-loops", "-march=armv8.2-a+dotprod+fp16")
+                cppFlags += listOf("-std=c++17", "-O3", "-DNDEBUG", "-fno-finite-math-only", "-funroll-loops", "-march=armv8.2-a+dotprod+fp16", "-fexceptions", "-frtti")
                 arguments += listOf(
                     "-DCMAKE_BUILD_TYPE=Release",
                     "-DANDROID_STL=c++_shared",

@@ -521,11 +521,11 @@ static jboolean runNativeGeneration(
     }
 
     if (commonPrefix == 0) {
-        llama_kv_cache_clear(g_ctx);
+        llama_kv_self_clear(g_ctx);
     } else {
-        bool okRm = llama_kv_cache_seq_rm(g_ctx, 0, static_cast<llama_pos>(commonPrefix), -1);
+        bool okRm = llama_kv_self_seq_rm(g_ctx, 0, static_cast<llama_pos>(commonPrefix), -1);
         if (!okRm) {
-            llama_kv_cache_clear(g_ctx);
+            llama_kv_self_clear(g_ctx);
             commonPrefix = 0;
         }
     }
@@ -542,7 +542,7 @@ static jboolean runNativeGeneration(
         llama_batch batch = llama_batch_get_one(promptTokens.data() + i, chunk);
         int rc = llama_decode(g_ctx, batch);
         if (rc != 0) {
-            llama_kv_cache_clear(g_ctx);
+            llama_kv_self_clear(g_ctx);
             g_cached_tokens.clear();
             setLastError("llama_decode failed during prefill (rc=" + std::to_string(rc) + ").");
             return JNI_FALSE;

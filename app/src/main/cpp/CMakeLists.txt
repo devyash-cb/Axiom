@@ -6,16 +6,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Never let Android Debug builds compile llama.cpp/ggml at -O0
 set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
-set(CMAKE_C_FLAGS_DEBUG "-O3 -DNDEBUG -ffast-math -funroll-loops" CACHE STRING "" FORCE)
-set(CMAKE_CXX_FLAGS_DEBUG "-O3 -DNDEBUG -ffast-math -funroll-loops" CACHE STRING "" FORCE)
-set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG -ffast-math -funroll-loops" CACHE STRING "" FORCE)
-set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG -ffast-math -funroll-loops" CACHE STRING "" FORCE)
+set(CMAKE_C_FLAGS_DEBUG "-O3 -DNDEBUG -fno-finite-math-only -funroll-loops" CACHE STRING "" FORCE)
+set(CMAKE_CXX_FLAGS_DEBUG "-O3 -DNDEBUG -fno-finite-math-only -funroll-loops" CACHE STRING "" FORCE)
+set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG -fno-finite-math-only -funroll-loops" CACHE STRING "" FORCE)
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG -fno-finite-math-only -funroll-loops" CACHE STRING "" FORCE)
 
 if(ANDROID_ABI STREQUAL "arm64-v8a")
-    add_compile_options(-O3 -DNDEBUG -ffast-math -funroll-loops -march=armv8.2-a+dotprod+fp16)
+    add_compile_options(-O3 -DNDEBUG -fno-finite-math-only -funroll-loops -march=armv8.2-a+dotprod+fp16)
     set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
 else()
-    add_compile_options(-O3 -DNDEBUG -ffast-math)
+    add_compile_options(-O3 -DNDEBUG -fno-finite-math-only)
 endif()
 
 add_library(axiom_llama SHARED llama_jni.cpp)
